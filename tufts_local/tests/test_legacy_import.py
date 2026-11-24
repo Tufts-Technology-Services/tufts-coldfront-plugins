@@ -145,13 +145,16 @@ def ad():
 
 class FakeGrouperClient:
     """Grouper's groups as a dict of name -> list of usernames; records every call. Adding a username in
-    refused fails for that user; adding while unreachable is set raises it."""
+    refused fails for that user; adding while unreachable is set raises it. A request that adds a username
+    in unknown, a subject Grouper can't find, adds the others and then fails as a whole, as the real
+    Grouper does: with HTTP 500."""
 
     def __init__(self):
         self.groups = {}
         self.calls = []
         self.refused = set()
         self.unreachable = None
+        self.unknown = set()
 
     def group_exists(self, group_name):
         self.calls.append(("group_exists", group_name))
@@ -167,9 +170,11 @@ class FakeGrouperClient:
             raise self.unreachable
         outcomes = {}
         for username in member_usernames:
-            outcomes[username] = username not in self.refused
+            outcomes[username] = username not in self.refused and username not in self.unknown
             if outcomes[username] and username not in self.groups[group_name]:
                 self.groups[group_name].append(username)
+        if self.unknown & set(member_usernames):
+            raise OSError("500 Server Error")
         return outcomes
 
     def additions(self):
@@ -371,6 +376,47 @@ def test_a_rerun_retries_only_the_refused_group_additions(tmp_path, ready, group
     run_legacy_import(path)
     assert grouper.additions()[-1] == ("tziporilab", ["aryan06"])
     assert sorted(grouper.groups["tziporilab"]) == ["aryan06", "kmurph22", "stzipo01"]
+
+
+def run_legacy_import_expecting_failure(path, *args):
+    """Run the command, which must fail; its output, stdout then stderr."""
+    out, err = StringIO(), StringIO()
+    with pytest.raises(CommandError):
+        call_command("import_legacy_projects", str(path), *args, stdout=out, stderr=err)
+    return out.getvalue() + err.getvalue()
+
+
+def test_a_request_failing_on_a_subject_grouper_cant_find_is_retried_one_user_at_a_time(tmp_path, ready, grouper):
+    grouper.unknown = {"aryan06"}
+    run_legacy_import_expecting_failure(write_rows(tmp_path, tzipori_row(ready)))
+    assert grouper.additions() == [
+        ("tziporilab", ["aryan06", "kmurph22"]),
+        ("tziporilab", ["aryan06"]),
+        ("tziporilab", ["kmurph22"]),
+    ]
+
+
+def test_only_the_users_grouper_wont_take_one_at_a_time_are_reported(tmp_path, ready, grouper):
+    grouper.unknown = {"aryan06"}
+    output = run_legacy_import_expecting_failure(write_rows(tmp_path, tzipori_row(ready)))
+    [failure] = [line for line in output.splitlines() if "changed in ColdFront, but" in line]
+    assert "aryan06" in failure and "kmurph22" not in failure
+    assert sorted(grouper.groups["tziporilab"]) == ["kmurph22", "stzipo01"]
+
+
+def test_a_rerun_after_a_one_at_a_time_retry_retries_only_whom_grouper_refused(tmp_path, ready, grouper):
+    grouper.unknown = {"aryan06"}
+    path = write_rows(tmp_path, tzipori_row(ready))
+    run_legacy_import_expecting_failure(path)
+    run_legacy_import_expecting_failure(path)
+    assert grouper.additions()[-1] == ("tziporilab", ["aryan06"])
+
+
+def test_a_single_user_request_that_fails_isnt_sent_again(tmp_path, ready, grouper):
+    grouper.unknown = {"aryan06"}
+    grouper.groups["tziporilab"].append("kmurph22")
+    run_legacy_import_expecting_failure(write_rows(tmp_path, tzipori_row(ready)))
+    assert grouper.additions() == [("tziporilab", ["aryan06"])]
 
 
 def test_csv_users_not_in_the_group_are_noted(tmp_path, ready):
