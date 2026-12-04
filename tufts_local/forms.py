@@ -4,8 +4,9 @@
 
 from django import forms
 
-from coldfront.core.project.models import Project, ProjectAttribute
+from coldfront.core.project.models import Project, ProjectAttribute, ProjectAttributeType
 
+from tufts_local.constants import ADMIN_GROUP_ATTRIBUTE_NAME
 from tufts_local.utils import create_user, entry_exists, project_exists
 
 
@@ -26,6 +27,12 @@ class RequiredProjectAttributeForm(forms.Form):
     owner = forms.CharField(max_length=10, required=True, disabled=False, label="Project Owner (utln)")
     project_key = forms.SlugField(max_length=50, required=True, disabled=False)
     # group = forms.SlugField(max_length=50, required=True, disabled=False)
+    admin_group = forms.BooleanField(
+        required=False,
+        label="Admin group",
+        help_text="Also make a group for the project's PI and Managers, named after the key with 'admin' "
+        "added (e.g. bio0196admin). Course folders belong to it.",
+    )
 
     def clean(self):
         cleaned_data = super().clean()
@@ -38,6 +45,9 @@ class RequiredProjectAttributeForm(forms.Form):
         except Exception as e:
             raise forms.ValidationError(f"{str(e)}")
 
+        if not cleaned_data.get("project_key"):
+            # missing or not a valid slug: the field has its own error already
+            return cleaned_data
         # new keys are lowercase: storage paths and the group are named from them
         project_key = cleaned_data.get("project_key").lower()
         cleaned_data["project_key"] = project_key
@@ -55,7 +65,30 @@ class RequiredProjectAttributeForm(forms.Form):
                 )
         except Exception as e:
             raise forms.ValidationError(f"Invalid group name: {str(e)}")
+        cleaned_data["admin_group_name"] = (
+            self.check_admin_group_name(project_key) if cleaned_data.get("admin_group") else None
+        )
         return cleaned_data
+
+    @staticmethod
+    def check_admin_group_name(project_key):
+        """`{key}admin`, checked like the Group: no project uses it yet, and no AD entry has it."""
+        if not ProjectAttributeType.objects.filter(name=ADMIN_GROUP_ATTRIBUTE_NAME).exists():
+            # user_management's migration makes the type; without it the project would get no admin group
+            raise forms.ValidationError(
+                f"Admin groups aren't available yet: there's no '{ADMIN_GROUP_ATTRIBUTE_NAME}' project attribute type."
+            )
+        admin_group = f"{project_key}admin"
+        in_use = ProjectAttribute.objects.filter(
+            value__iexact=admin_group, proj_attr_type__name__in=["Group", ADMIN_GROUP_ATTRIBUTE_NAME]
+        )
+        if in_use.exists():
+            raise forms.ValidationError(f"A project already uses the group '{admin_group}'.")
+        if entry_exists(admin_group):
+            raise forms.ValidationError(
+                f"Existing Active Directory entry for name '{admin_group}'. Please choose a different project key."
+            )
+        return admin_group
 
 
 class UpdateProjectOwnerForm(forms.Form):
