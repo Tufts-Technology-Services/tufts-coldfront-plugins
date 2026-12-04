@@ -16,6 +16,7 @@ from coldfront.core.project.models import (
 )
 from coldfront.core.project.signals import project_activate_user, project_new
 
+from tufts_local.constants import ADMIN_GROUP_ATTRIBUTE_NAME
 from tufts_local.forms import AdminProjectCreationForm, RequiredProjectAttributeForm
 
 
@@ -84,6 +85,14 @@ class AdminProjectCreateView(LoginRequiredMixin, UserPassesTestMixin, CreateView
         ProjectAttribute.objects.create(
             project=project_obj, proj_attr_type=ProjectAttributeType.objects.get(name="users_managed"), value="Yes"
         )
+
+        if child_form.cleaned_data["admin_group_name"]:
+            # last, once the PI's Manager row exists: user_management adds the PI and Managers to it on save
+            ProjectAttribute.objects.create(
+                project=project_obj,
+                proj_attr_type=ProjectAttributeType.objects.get(name=ADMIN_GROUP_ATTRIBUTE_NAME),
+                value=child_form.cleaned_data["admin_group_name"],
+            )
         # project signals
         project_new.send(sender=self.__class__, project_pk=project_obj.id, request_user=self.request.user.username)
         project_activate_user.send(
