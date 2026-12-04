@@ -103,7 +103,10 @@ coldfront import_legacy_projects projects.csv --acting-user <your username>
 - **So does the Grouper group, except in a dry run.** The column's users in AD who aren't in the
   group are added to it, as Add Users would. That's done once the project's ColdFront changes are
   committed, since Grouper's can't be rolled back with them: an addition Grouper refuses is reported
-  and the ColdFront changes stand. Running the import again retries it.
+  and the ColdFront changes stand. Running the import again retries it. A project's users are added in
+  one request; if it fails, each is tried on their own, since one subject Grouper can't find (an AD
+  account that isn't a Grouper subject, say) fails the whole request with HTTP 500, though Grouper
+  adds the others. Only the users who fail on their own are reported.
 - **Lookups are cached** in Django's cache for six hours, so a dry run and the real run after it ask
   AD and Grouper about each name once, and Starfish about each volume once. Only lookups that found
   something are cached, so a user or group added after a dry run is seen by the next run. Adding
