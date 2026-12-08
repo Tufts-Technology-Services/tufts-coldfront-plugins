@@ -10,6 +10,15 @@ from tufts_local.constants import ADMIN_GROUP_ATTRIBUTE_NAME
 from tufts_local.utils import create_user, entry_exists, project_exists
 
 
+def ad_entry_exists(name):
+    """Whether AD has an object with the name, or a ValidationError when AD can't be asked, so a
+    failed lookup is a form error rather than a server error."""
+    try:
+        return entry_exists(name)
+    except Exception as e:
+        raise forms.ValidationError(f"Couldn't check Active Directory for '{name}': {e}") from e
+
+
 class AdminProjectCreationForm(forms.ModelForm):
     description = forms.CharField(
         initial=None,
@@ -58,13 +67,10 @@ class RequiredProjectAttributeForm(forms.Form):
         # group should be unique across Active Directory objects
         if ProjectAttribute.objects.filter(value__iexact=group, proj_attr_type__name="Group").exists():
             raise forms.ValidationError(f"A group with the name '{group}' already exists.")
-        try:
-            if entry_exists(group):
-                raise forms.ValidationError(
-                    f"Existing Active Directory entry for name '{group}'. Please choose a different name."
-                )
-        except Exception as e:
-            raise forms.ValidationError(f"Invalid group name: {str(e)}")
+        if ad_entry_exists(group):
+            raise forms.ValidationError(
+                f"Existing Active Directory entry for name '{group}'. Please choose a different name."
+            )
         cleaned_data["admin_group_name"] = (
             self.check_admin_group_name(project_key) if cleaned_data.get("admin_group") else None
         )
@@ -84,7 +90,7 @@ class RequiredProjectAttributeForm(forms.Form):
         )
         if in_use.exists():
             raise forms.ValidationError(f"A project already uses the group '{admin_group}'.")
-        if entry_exists(admin_group):
+        if ad_entry_exists(admin_group):
             raise forms.ValidationError(
                 f"Existing Active Directory entry for name '{admin_group}'. Please choose a different project key."
             )
