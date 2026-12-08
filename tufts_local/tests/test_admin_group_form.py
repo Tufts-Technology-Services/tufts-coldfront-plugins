@@ -46,6 +46,20 @@ def ad_entries(owner):
 
 
 @pytest.fixture
+def unreachable_ad_for(ad_entries):
+    """Make the AD lookup fail for each name in the returned set; others are answered as ad_entries."""
+    failing = set()
+
+    def look_up(name):
+        if name in failing:
+            raise ConnectionError(f"can't reach AD to look up {name}")
+        return name in ad_entries
+
+    with patch("tufts_local.forms.entry_exists", side_effect=look_up):
+        yield failing
+
+
+@pytest.fixture
 def attribute_types(db, roles, statuses):
     """The choices and attribute types project creation looks up, the Admin Group's included."""
     FieldOfScience.objects.get_or_create(pk=FieldOfScience.DEFAULT_PK, defaults={"description": "Other"})
@@ -113,6 +127,34 @@ def test_without_the_admin_group_attribute_type_it_is_refused(ad_entries, attrib
         f"Admin groups aren't available yet: there's no '{ADMIN_GROUP_ATTRIBUTE_NAME}' project attribute type."
         in form.non_field_errors()
     )
+
+
+def test_a_group_ad_already_has_is_refused_with_the_plain_message(ad_entries, attribute_types):
+    """Not wrapped again as "Invalid group name: [...]"."""
+    ad_entries.add("c27sp1bio0196")
+
+    form = form_for()
+
+    assert not form.is_valid()
+    assert form.non_field_errors() == [
+        "Existing Active Directory entry for name 'c27sp1bio0196'. Please choose a different name."
+    ]
+
+
+@pytest.mark.parametrize(
+    "unreachable, ticked",
+    [("c27sp1bio0196", False), ("c27sp1bio0196admin", True)],
+    ids=["group", "admin group"],
+)
+def test_an_ad_lookup_that_fails_is_a_form_error_not_a_crash(unreachable, ticked, unreachable_ad_for, attribute_types):
+    unreachable_ad_for.add(unreachable)
+
+    form = form_for(admin_group="on") if ticked else form_for()
+
+    assert not form.is_valid()
+    [error] = form.non_field_errors()
+    assert error.startswith(f"Couldn't check Active Directory for '{unreachable}'")
+    assert "can't reach AD" in error
 
 
 def test_an_empty_key_is_a_form_error_not_a_crash(ad_entries, attribute_types):
