@@ -17,6 +17,7 @@ from coldfront.core.project.models import Project, ProjectUser
 from coldfront.core.resource.models import Resource
 
 from tufts_local.starfish_utils import (
+    DirectoryNotIndexedError,
     add_to_starfish_index,
     get_starfish_usage_data_by_volume,
     get_starfish_volumes,
@@ -106,7 +107,14 @@ def update_sf_approver_tags(project_id, cached=True):
     )
     for attr in alloc_attr:
         vol_path = attr.value
-        update = sync_approver_tags(vol_path, list(approvers), "starfish", cached=cached)
+        try:
+            update = sync_approver_tags(vol_path, list(approvers), "starfish", cached=cached)
+        except DirectoryNotIndexedError:
+            # such as an old allocation's directory, since removed: it mustn't stop the project's others
+            logger.warning(
+                f"Project {project_id}'s {vol_path} isn't indexed in Starfish; its Approver tags weren't set."
+            )
+            update = {"vol_path": vol_path, "skipped": "not indexed in Starfish"}
         updates.append(update)
     return updates
 
