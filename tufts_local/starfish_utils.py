@@ -101,10 +101,36 @@ def parse_tags(tags: list) -> dict:
     return parsed_tags
 
 
+class DirectoryNotIndexedError(ValueError):
+    """Starfish's listing of a volume doesn't include the directory."""
+
+
+def detach_tags_one_at_a_time(client, vol_path, tags) -> tuple[list, list]:
+    """Detach each of `tags` from `vol_path` in a request of its own; returns (removed, already_removed).
+
+    Starfish refuses a detach naming a tag the directory hasn't got, with 404, and then removes none of
+    the request's tags. Another task can remove a tag between this one reading the tags and detaching
+    them, so a 404 counts as already removed. Any other error is raised.
+    """
+    removed, already_removed = [], []
+    for tag in tags:
+        try:
+            client.detach_tag(vol_path, [tag])
+        except Exception as e:
+            # requests' HTTPError carries the response; anything without one isn't a 404
+            if getattr(getattr(e, "response", None), "status_code", None) != 404:
+                raise
+            logger.info(f"Tag {tag} was already gone from {vol_path}.")
+            already_removed.append(tag)
+        else:
+            removed.append(tag)
+    return removed, already_removed
+
+
 def get_owners_approvers_from_starfish(vol_path, client_key=None, cached=True) -> tuple:
     sf_data = get_starfish_data_by_vol_path(vol_path, client_key, cached=cached)
     if not sf_data:
-        raise ValueError(f"Directory with vol_path '{vol_path}' is not indexed in Starfish.")
+        raise DirectoryNotIndexedError(f"Directory with vol_path '{vol_path}' is not indexed in Starfish.")
     tags = parse_tags(sf_data.get("tags_explicit", "").split(","))
     return tags.get("Owner", set()), tags.get("Approver", set())
 
@@ -127,16 +153,17 @@ def sync_approver_tags(vol_path, approvers: list, client_key=None, cached=True):
     sf_data = get_starfish_data_by_vol_path(vol_path, client_key, cached=cached)
     if sf_data is None:
         logger.error(f"Directory with vol_path '{vol_path}' is not indexed in Starfish.")
-        raise ValueError(f"Directory with vol_path '{vol_path}' is not indexed in Starfish.")
+        raise DirectoryNotIndexedError(f"Directory with vol_path '{vol_path}' is not indexed in Starfish.")
     vol_path = sf_data.get("vol_path")
 
     if tags_to_add:
         logger.info(f"Adding tags {', '.join(tags_to_add)} to vol_path {vol_path}.")
         client.add_tag(vol_path, tags_to_add)
+    removed, already_removed = [], []
     if tags_to_remove:
         logger.info(f"Removing tags {', '.join(tags_to_remove)} from vol_path {vol_path}.")
-        client.detach_tag(vol_path, tags_to_remove)
-    return {"vol_path": vol_path, "added": tags_to_add, "removed": tags_to_remove}
+        removed, already_removed = detach_tags_one_at_a_time(client, vol_path, tags_to_remove)
+    return {"vol_path": vol_path, "added": tags_to_add, "removed": removed, "already_removed": already_removed}
 
 
 def set_project_approvers(project, sf_approvers: set):
@@ -214,7 +241,7 @@ def sync_tags(vol_path, tags: list, client_key, cached=True):
     """
     sf_data = get_starfish_data_by_vol_path(vol_path, client_key, cached=cached)
     if sf_data is None:
-        raise ValueError(f"Directory with vol_path '{vol_path}' is not indexed in Starfish.")
+        raise DirectoryNotIndexedError(f"Directory with vol_path '{vol_path}' is not indexed in Starfish.")
     existing_tags = parse_tags(sf_data.get("tags_explicit", "").split(","))
     project_tags = parse_tags(tags)
     tags_to_add = {}
@@ -233,7 +260,7 @@ def sync_tags(vol_path, tags: list, client_key, cached=True):
         client.add_tag(vol_path, tags_to_add)
     tags_to_remove = flatten_tags(tags_to_remove)
     if tags_to_remove:
-        client.detach_tag(vol_path, tags_to_remove)
+        detach_tags_one_at_a_time(client, vol_path, tags_to_remove)
 
 
 def set_owner_tag(client_key, vol_path, owner: str, cached=True):
