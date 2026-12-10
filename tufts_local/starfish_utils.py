@@ -108,7 +108,7 @@ def get_owners_approvers_from_starfish(vol_path, client_key=None, cached=True) -
     return tags.get("Owner", set()), tags.get("Approver", set())
 
 
-def sync_approver_tags(vol_path, approvers: list, client_key=None):
+def sync_approver_tags(vol_path, approvers: list, client_key=None, cached=True):
     """
     Synchronize approver tags for a directory indexed by Starfish.
     This function will add or remove approver tags based on the current approvers in Coldfront.
@@ -123,7 +123,7 @@ def sync_approver_tags(vol_path, approvers: list, client_key=None):
     tags_to_remove = flatten_tags({"Approver": sf_approvers - cf_approvers})
     client = get_starfish_client(client_key)
     # retrieving starfish data by vol_path is case-insensitive, but adding/removing tags is case-sensitive, so we need to use the vol_path from the starfish data
-    sf_data = get_starfish_data_by_vol_path(vol_path, client_key)
+    sf_data = get_starfish_data_by_vol_path(vol_path, client_key, cached=cached)
     if sf_data is None:
         logger.error(f"Directory with vol_path '{vol_path}' is not indexed in Starfish.")
         raise ValueError(f"Directory with vol_path '{vol_path}' is not indexed in Starfish.")
@@ -201,16 +201,19 @@ def set_project_user_role(proj_user, role):
         proj_user.save()
 
 
-def sync_tags(vol_path, tags: list, client_key):
+def sync_tags(vol_path, tags: list, client_key, cached=True):
     """
     Synchronize tags for a directory indexed by Starfish.
     This function will add or remove tags based on the current tags in Starfish.
     It will not add tags that are already present, and it will remove tags
     that are not in the provided list.
     It will ignore tag types that are not represented in the provided list.
-    If the directory is not indexed, it will raise a ValueError
+    If the directory is not indexed, it will raise a ValueError.
+    cached=False reads Starfish's listing afresh, for a directory that may be newer than the cached one.
     """
-    sf_data = get_starfish_data_by_vol_path(vol_path, client_key)  # raises ValueError if not found
+    sf_data = get_starfish_data_by_vol_path(vol_path, client_key, cached=cached)
+    if sf_data is None:
+        raise ValueError(f"Directory with vol_path '{vol_path}' is not indexed in Starfish.")
     existing_tags = parse_tags(sf_data.get("tags_explicit", "").split(","))
     project_tags = parse_tags(tags)
     tags_to_add = {}
@@ -232,9 +235,9 @@ def sync_tags(vol_path, tags: list, client_key):
         client.detach_tag(vol_path, tags_to_remove)
 
 
-def set_owner_tag(client_key, vol_path, owner: str):
+def set_owner_tag(client_key, vol_path, owner: str, cached=True):
     # valid tags: Owner, Group, LabGroup, Approver, Reporting
-    sync_tags(vol_path, [f"Owner:{owner.lower()}"], client_key)
+    sync_tags(vol_path, [f"Owner:{owner.lower()}"], client_key, cached=cached)
 
 
 def set_approver_tags(client_key, vol_path, approvers: list):

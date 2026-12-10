@@ -9,6 +9,8 @@ from unittest.mock import patch
 import pytest
 from coldfront_utils.signals import share_creation_successful
 from coldfront_utils.tasks import Rescheduled, RetryLater
+from django.contrib.auth import get_user_model
+from django.core.cache import cache
 
 from coldfront.core.allocation.models import (
     Allocation,
@@ -17,7 +19,10 @@ from coldfront.core.allocation.models import (
     AttributeType,
 )
 from coldfront.core.allocation.signals import allocation_activate
+from coldfront.core.project.models import ProjectUser
+from coldfront.core.resource.models import Resource, ResourceType
 
+from tufts_local.starfish_utils import get_starfish_usage_data_by_volume, sync_tags
 from tufts_local.tasks import index_new_allocation
 
 VOL_PATH = "tier1:/cluster/tufts/oceanlab"
@@ -102,8 +107,8 @@ def test_an_indexed_path_is_tagged(allocation, scheduled, tagging):
         result = index_new_allocation(allocation_id=allocation.pk)
 
     add_to_starfish_index.assert_called_once_with(VOL_PATH, "starfish", None)
-    set_sf_owner_tag.assert_called_once_with(allocation.pk)
-    update_sf_approver_tags.assert_called_once_with(allocation.project.pk)
+    set_sf_owner_tag.assert_called_once_with(allocation.pk, cached=False)
+    update_sf_approver_tags.assert_called_once_with(allocation.project.pk, cached=False)
     scheduled.assert_not_called()
     assert result["message"].startswith("successful:")
 
@@ -156,3 +161,84 @@ def test_a_failure_setting_the_tags_fails_the_task(allocation, scheduled, taggin
         index_new_allocation(allocation_id=allocation.pk)
 
     scheduled.assert_not_called()
+
+
+# --- against Starfish's listing, cached or not ----------------------------------------------------
+
+
+class FakeStarfish:
+    """A Starfish whose volume listing is whatever `directories` holds when it's asked."""
+
+    def __init__(self, directories):
+        self.directories = directories
+        self.added = []
+        self.detached = []
+
+    def request_subfolder_query(self, volume):
+        return [
+            {
+                "vol_path": vol_path,
+                "logical_size": 0,
+                "sync": None,
+                "username": "root",
+                "groupname": "root",
+                "tags_explicit": "",
+            }
+            for vol_path in self.directories
+            if vol_path.startswith(f"{volume}:")
+        ]
+
+    def get_scan(self, scan_id):
+        return {"state": {"is_running": False, "is_successful": True}}
+
+    def add_tag(self, vol_path, tags):
+        self.added.append((vol_path, tags))
+
+    def detach_tag(self, vol_path, tags):
+        self.detached.append((vol_path, tags))
+
+
+@pytest.fixture
+def starfish():
+    fake = FakeStarfish(directories=[])
+    cache.clear()
+    with (
+        patch("tufts_local.starfish_utils.get_starfish_client", return_value=fake),
+        patch("tufts_local.starfish_utils.sleep"),
+    ):
+        yield fake
+    cache.clear()
+
+
+@pytest.fixture
+def storage_allocation(allocation, roles, statuses):
+    allocation.resources.add(
+        Resource.objects.create(
+            name="Tier 1", resource_type=ResourceType.objects.get_or_create(name="Storage")[0], is_allocatable=True
+        )
+    )
+    approver = get_user_model().objects.create(username="appr01")
+    ProjectUser.objects.create(
+        project=allocation.project, user=approver, role=roles["Manager"], status=statuses["Active"]
+    )
+    return allocation
+
+
+def test_a_listing_cached_before_the_scan_doesnt_stop_the_tagging(storage_allocation, starfish, scheduled):
+    # something read the volume's listing before the new directory was there, and it's still cached
+    get_starfish_usage_data_by_volume("tier1", "starfish")
+    starfish.directories.append(VOL_PATH)
+
+    result = index_new_allocation(allocation_id=storage_allocation.pk, scan_id="scan-7")
+
+    assert result["message"].startswith("successful:")
+    assert (VOL_PATH, ["Owner:pi01"]) in starfish.added
+    assert (VOL_PATH, ["Approver:appr01"]) in starfish.added
+    scheduled.assert_not_called()
+
+
+def test_tagging_a_directory_starfish_doesnt_list_fails_clearly(starfish):
+    with pytest.raises(ValueError, match="not indexed in Starfish"):
+        sync_tags(VOL_PATH, ["Owner:pi01"], "starfish", cached=False)
+
+    assert starfish.added == []
