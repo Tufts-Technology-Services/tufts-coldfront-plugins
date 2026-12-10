@@ -1,9 +1,9 @@
 # Admin alerts, task queue health and failed tasks
 
 Staff and superusers see an alerts indicator in the navbar. It counts the current alerts
-and links to a page that lists them. Alerts come from four sources so far: the django-q task
+and links to a page that lists them. Alerts come from five sources so far: the django-q task
 queue's health, failed background tasks that nobody has acknowledged, allocation requests
-that have waited too long, and pending project reviews. Each source has an audience, and
+that have waited too long, pending project reviews, and accounts disabled in the directory. Each source has an audience, and
 each person sees only the alerts of the sources whose audience includes them.
 
 This describes what is built. Project alerts for PIs, Approvers and project members are
@@ -42,6 +42,10 @@ The task queue panel when healthy (collapsed), degraded and with the broker down
 | `background tasks` | staff | Warning | Unacknowledged, non-ignored failures older than that, back as far as `TASK_FAILURE_ALERT_DAYS` ("Background tasks: 2 earlier failures not acknowledged"). | `/task-report/` |
 | `allocation requests` | `allocation.can_review_allocation_requests` | Warning | Allocations have been New or Renewal Requested for more than `ALLOCATION_REQUEST_ALERT_DAYS` ("Allocation requests: 2 waiting more than 1 day"). | `/allocation/request-list` |
 | `project reviews` | `project.can_review_pending_project_reviews` | Info | Any project review is Pending ("Project reviews: 3 pending"). | `/project/project-review-list` |
+| `disabled accounts` | staff | Warning | The latest run of user_management's `remove_disabled_project_users` found a PI's account disabled ("PI's account is disabled: jdoe01 (2 projects)"), one per PI. | The project, or the project list for that PI |
+| `disabled accounts` | staff | Warning | The latest run was held, because it would have removed more than its `max_removals` ("Disabled accounts: removals held"). | `/task-report/` |
+| `disabled accounts` | staff | Warning | A run in the last `DISABLED_ACCOUNT_ALERT_DAYS` removed a project's last enabled Manager while its PI is disabled ("No enabled approver: smithlab"). | The project |
+| `disabled accounts` | staff | Info | Runs in the last `DISABLED_ACCOUNT_ALERT_DAYS` removed Managers with disabled accounts ("Disabled accounts: 2 Managers removed in the last 7 days"). | `/task-report/` |
 
 - **Audiences:** "staff" means `is_staff` or `is_superuser`. A permission audience means
   `user.has_perm()`, which every active superuser passes, as on the ColdFront page the alert
@@ -73,6 +77,7 @@ The task queue panel when healthy (collapsed), degraded and with the broker down
 | `TASK_RECENT_WINDOW_HOURS` | 24 | How far back counts as recent: the critical task alert's window, and the first period in the task report's summary counts. A whole number of hours, at least 1. |
 | `TASK_FAILURE_ALERT_DAYS` | 7 | How far back the warning task alert counts older failures. A whole number of days, at least 1, or `None` for no limit. |
 | `ALLOCATION_REQUEST_ALERT_DAYS` | 1 | How many days an allocation request may wait for review before it raises an alert. A whole number of days, at least 0. With 0, every waiting request counts. |
+| `DISABLED_ACCOUNT_ALERT_DAYS` | 7 | How many days a run's removed Managers, and projects it left without an approver, stay on the alerts list. A whole number of days, at least 1. |
 
 All three are read on every check, so changing one needs no code change. Django system checks
 (`checks.py`, `tufts_local.E001` to `E003`) reject bad values, so a typo stops
