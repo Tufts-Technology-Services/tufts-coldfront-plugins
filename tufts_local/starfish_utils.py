@@ -35,7 +35,8 @@ def get_starfish_usage_data_by_volume(volume: str, client_key: str) -> list:
 def get_starfish_data_by_vol_path(vol_path: str, client_key: str, cached: bool = True) -> dict:
     """
     Helper function to query Starfish API for usage data for a specific subfolder by its volume path.
-    Caches results to avoid redundant API calls.
+    Caches results to avoid redundant API calls. cached=False reads the volume's listing afresh and
+    caches it in place of the old one, so later cached reads see it too.
     """
     try:
         volume, _ = vol_path.split(":", 1)
@@ -45,7 +46,7 @@ def get_starfish_data_by_vol_path(vol_path: str, client_key: str, cached: bool =
     subfolder_response = (
         get_starfish_usage_data_by_volume(volume, client_key)
         if cached
-        else get_starfish_usage_data_by_volume.__wrapped__(volume, client_key)
+        else get_starfish_usage_data_by_volume.refresh(volume, client_key)
     )
     sf_entry = next((item for item in subfolder_response if item["vol_path"].lower() == vol_path.lower()), None)
     if not sf_entry:

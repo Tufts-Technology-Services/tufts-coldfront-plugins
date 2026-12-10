@@ -22,7 +22,7 @@ from coldfront.core.allocation.signals import allocation_activate
 from coldfront.core.project.models import ProjectUser
 from coldfront.core.resource.models import Resource, ResourceType
 
-from tufts_local.starfish_utils import get_starfish_usage_data_by_volume, sync_tags
+from tufts_local.starfish_utils import get_starfish_data_by_vol_path, get_starfish_usage_data_by_volume, sync_tags
 from tufts_local.tasks import index_new_allocation
 
 VOL_PATH = "tier1:/cluster/tufts/oceanlab"
@@ -242,3 +242,23 @@ def test_tagging_a_directory_starfish_doesnt_list_fails_clearly(starfish):
         sync_tags(VOL_PATH, ["Owner:pi01"], "starfish", cached=False)
 
     assert starfish.added == []
+
+
+def test_an_uncached_read_refreshes_the_cached_listing(starfish):
+    get_starfish_usage_data_by_volume("tier1", "starfish")
+    starfish.directories.append(VOL_PATH)
+
+    get_starfish_data_by_vol_path(VOL_PATH, "starfish", cached=False)
+
+    # later cached reads see the directory too, rather than the listing from before it
+    assert get_starfish_data_by_vol_path(VOL_PATH, "starfish")["vol_path"] == VOL_PATH
+
+
+def test_a_fresh_read_updates_the_cached_listing(starfish):
+    # cached before the new directory was there
+    get_starfish_usage_data_by_volume("tier1", "starfish")
+    starfish.directories.append(VOL_PATH)
+
+    assert get_starfish_data_by_vol_path(VOL_PATH, "starfish", cached=False)["vol_path"] == VOL_PATH
+    # later readers of the cache see the directory too
+    assert get_starfish_data_by_vol_path(VOL_PATH, "starfish")["vol_path"] == VOL_PATH
