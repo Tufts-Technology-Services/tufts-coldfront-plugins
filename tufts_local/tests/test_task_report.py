@@ -1134,7 +1134,7 @@ class TestUnreadablePickles:
         assert task.result_message == ""
 
     def test_the_pickled_columns_are_fetched_once(self, rf):
-        """Each comes back as text for _unpickled, and is deferred so the page query doesn't
+        """Each comes back as text for unpickled(), and is deferred so the page query doesn't
         also select it for the field to unpickle: results can be large, and there are 50 a page."""
         make_task("a" * 32, "one")
 
