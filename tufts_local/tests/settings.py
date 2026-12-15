@@ -10,7 +10,7 @@ from tufts_local.tests import stubs  # noqa: F401  isort: skip
 
 from coldfront.config.settings import *  # noqa: E402,F401,F403
 
-INSTALLED_APPS = [*INSTALLED_APPS, "tufts_local"]  # noqa: F405
+INSTALLED_APPS = [*INSTALLED_APPS, "task_monitor", "tufts_local"]  # noqa: F405
 
 # In memory, whatever DB_URL says: ColdFront's settings take the database from it, and in a shell
 # where it names a real server, the tests would create their database there.

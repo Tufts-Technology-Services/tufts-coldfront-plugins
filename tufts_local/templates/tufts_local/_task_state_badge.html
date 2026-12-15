@@ -1,6 +1,0 @@
-{% comment %}
-The badge for one task's state, from task_runs: a finished task's (success, waited, failed), an
-in-flight one's (running, queued), or a retry's still to run (waiting). "Waited" is a success that
-only scheduled a retry: display only, so acknowledgements and alerts still count it as a success.
-{% endcomment %}
-{% if state == "success" %}<span class="badge bg-success">Success</span>{% elif state == "waited" %}<span class="badge text-bg-info">Waited</span>{% elif state == "failed" %}<span class="badge bg-danger">Failed</span>{% elif state == "running" %}<span class="badge bg-primary"><i class="fa fa-spinner fa-spin" aria-hidden="true"></i> Running</span>{% elif state == "queued" %}<span class="badge bg-secondary"><i class="fa-regular fa-clock" aria-hidden="true"></i> Queued</span>{% elif state == "waiting" %}<span class="badge text-bg-light border"><i class="fa fa-hourglass-half" aria-hidden="true"></i> Waiting to retry</span>{% endif %}

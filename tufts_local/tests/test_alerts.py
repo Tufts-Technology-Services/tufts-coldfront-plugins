@@ -16,7 +16,7 @@ from tufts_local.alerts import (
     superusers,
     with_permission,
 )
-from tufts_local.tests.test_task_report import add_session, make_user
+from tufts_local.tests.task_helpers import add_session, make_user
 from tufts_local.views import alert_indicator, alert_list
 
 STAFF = make_user(is_staff=True)

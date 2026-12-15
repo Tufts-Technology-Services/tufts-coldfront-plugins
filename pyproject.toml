@@ -22,7 +22,9 @@ dependencies = [
     "coldfront>=1.1.7,<2",
     "pyinfra>=3.10.0,<=3.11.0",
     "djangosaml2",
-    "coldfront-utils @ git+https://github.com/Tufts-Technology-Services/coldfront-utils",
+    "coldfront-utils @ git+https://github.com/Tufts-Technology-Services/coldfront-utils.git@v0.8.1",
+    # the task report, acknowledgements and cleanup; tufts_local keeps the alerts built on them
+    "coldfront-task-monitor @ git+https://github.com/Tufts-Technology-Services/coldfront-task-monitor.git@v0.1.0",
     "coldfront-storage-plugin @ git+https://github.com/Tufts-Technology-Services/coldfront-storage-plugin",
     # app: coldfront_billing. Private repo under the TuftsRT org: ssh remote.
     "coldfront-billing@git+ssh://git@github.com/TuftsRT/coldfront-billing-plugin.git",
@@ -49,6 +51,14 @@ packages = ["tufts_local"]
 
 [tool.hatch.metadata]
 allow-direct-references = true
+
+[tool.uv]
+# The storage plugin takes coldfront-utils from its default branch, while task-monitor and this package
+# pin a release tag, and uv allows only one URL per package: force the tag for all of them, as the fork
+# does. A new coldfront-utils release means bumping this tag.
+override-dependencies = [
+    "coldfront-utils @ git+https://github.com/Tufts-Technology-Services/coldfront-utils.git@v0.8.1",
+]
 
 [[tool.uv.index]]
 name = "testpypi"

@@ -1,1 +1,0 @@
-{# A chain's links' functions, in order, with repeats counted: "f ×27, then g". #}{% for func, count in chain.link_funcs %}{% if not forloop.first %}, then {% endif %}{{ func }}{% if count > 1 %} &times;{{ count }}{% endif %}{% endfor %}

@@ -64,33 +64,6 @@ urlpatterns = [
         name="storage-status-change-review",
     ),
     path(
-        "task-report/",
-        views.task_report,
-        name="task-report",
-    ),
-    path(
-        # django-q task ids are 32-character strings, not integers
-        "task-acknowledge/<str:task_id>/",
-        views.acknowledge_task,
-        name="task-acknowledge",
-    ),
-    path(
-        "task-acknowledge-bulk/",
-        views.acknowledge_tasks_in_bulk,
-        name="task-acknowledge-bulk",
-    ),
-    path(
-        # a run's key: its top task's id, or a chain's group
-        "task-acknowledge-run/<str:run_key>/",
-        views.acknowledge_run,
-        name="task-acknowledge-run",
-    ),
-    path(
-        "task-unacknowledge/<str:task_id>/",
-        views.unacknowledge_task,
-        name="task-unacknowledge",
-    ),
-    path(
         "history/",
         views.project_history_search,
         name="project-history-search",

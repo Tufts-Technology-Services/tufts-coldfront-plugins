@@ -6,6 +6,9 @@ resolution-markers = [
     "python_full_version < '3.11'",
 ]
 
+[manifest]
+overrides = [{ name = "coldfront-utils", git = "https://github.com/Tufts-Technology-Services/coldfront-utils.git?rev=v0.8.1" }]
+
 [[package]]
 name = "annotated-types"
 version = "0.8.0"
@@ -487,9 +490,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "coldfront-task-monitor"
+version = "0.1.0"
+source = { git = "https://github.com/Tufts-Technology-Services/coldfront-task-monitor.git?rev=v0.1.0#bd961acf431653b24840a3f9f403dfc7ad51bf86" }
+dependencies = [
+    { name = "coldfront" },
+    { name = "coldfront-utils" },
+    { name = "django-htmx" },
+    { name = "django-picklefield" },
+    { name = "django-q2" },
+    { name = "redis" },
+]
+
+[[package]]
 name = "coldfront-utils"
-version = "0.8.0"
-source = { git = "https://github.com/Tufts-Technology-Services/coldfront-utils.git#7cd5692fefd48ac53d972b9eac254f0070959aa2" }
+version = "0.8.1"
+source = { git = "https://github.com/Tufts-Technology-Services/coldfront-utils.git?rev=v0.8.1#56caa855a5676ef3b8ac60f0362176e89e4a526b" }
 dependencies = [
     { name = "coldfront" },
 ]
@@ -2278,6 +2294,7 @@ dependencies = [
     { name = "coldfront" },
     { name = "coldfront-billing" },
     { name = "coldfront-storage-plugin" },
+    { name = "coldfront-task-monitor" },
     { name = "coldfront-utils" },
     { name = "djangosaml2" },
     { name = "pyinfra" },
@@ -2299,7 +2316,8 @@ requires-dist = [
     { name = "coldfront", specifier = ">=1.1.7,<2" },
     { name = "coldfront-billing", git = "ssh://git@github.com/TuftsRT/coldfront-billing-plugin.git" },
     { name = "coldfront-storage-plugin", git = "https://github.com/Tufts-Technology-Services/coldfront-storage-plugin" },
-    { name = "coldfront-utils", git = "https://github.com/Tufts-Technology-Services/coldfront-utils" },
+    { name = "coldfront-task-monitor", git = "https://github.com/Tufts-Technology-Services/coldfront-task-monitor.git?rev=v0.1.0" },
+    { name = "coldfront-utils", git = "https://github.com/Tufts-Technology-Services/coldfront-utils.git?rev=v0.8.1" },
     { name = "djangosaml2" },
     { name = "pyinfra", specifier = ">=3.10.0,<=3.11.0" },
     { name = "starfish-api-client", git = "https://github.com/Tufts-Technology-Services/starfish-api-client" },
