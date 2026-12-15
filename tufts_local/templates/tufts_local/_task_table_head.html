@@ -1,0 +1,15 @@
+{% comment %}
+The columns of the In flight, Runs and flat tables, which _task_run.html and the flat rows fill.
+time_label names the time column for screen readers: "12.3s" says what it is to everyone else.
+{% endcomment %}
+<thead>
+  <tr>
+    <th scope="col">Status</th>
+    <th scope="col">Function</th>
+    <th scope="col">Message</th>
+    <th scope="col">Started by</th>
+    <th scope="col">Started</th>
+    <th scope="col"><span class="visually-hidden">{{ time_label }}</span></th>
+    <th scope="col">Ack</th>
+  </tr>
+</thead>

@@ -17,8 +17,7 @@ from django.test import RequestFactory
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django_htmx.middleware import HtmxDetails
-from django_q.models import OrmQ, Schedule, Task
-from django_q.signing import SignedPackage
+from django_q.models import Schedule, Task
 from django_q.tasks import schedule as create_schedule
 
 from tufts_local.models import IgnoredTask, TaskAcknowledgement
@@ -62,6 +61,9 @@ def rf():
 
 
 def get_report(rf, query="", htmx=False):
+    """The report as the flat list, one task per row (show=tasks); test_task_report_runs.py has the runs."""
+    if "show=" not in query:
+        query = f"{query}&show=tasks" if query else "?show=tasks"
     # htmx sets the HX-Request header; django_htmx's middleware turns that into request.htmx
     headers = {"HTTP_HX_REQUEST": "true"} if htmx else {}
     request = rf.get(f"/task-report/{query}", **headers)
@@ -143,6 +145,7 @@ class TestCompletedTasks:
             b"Status",
             b"Function",
             b"Message",
+            b"Started by",
             b"Started",
             b'<span class="visually-hidden">Duration</span>',
             b"Ack",
@@ -195,14 +198,17 @@ class TestCompletedTasks:
         names = [t.name for t in response.context_data["page_obj"]]
         assert names == ["newest", "middle", "oldest"]
 
-    def test_name_filter_matches_substring(self, rf):
+    def test_search_matches_the_name_or_the_function(self, rf):
         make_task("a" * 32, "add_sf_tags_alloc_activate_1")
         make_task("b" * 32, "refresh_ncq_eligibility")
+        Task.objects.filter(id="b" * 32).update(func="tufts_local.tasks.refresh_ncq")
 
-        response = get_report(rf, "?name=alloc_activate")
-
-        names = [t.name for t in response.context_data["page_obj"]]
-        assert names == ["add_sf_tags_alloc_activate_1"]
+        assert [t.name for t in get_report(rf, "?search=alloc_activate").context_data["page_obj"]] == [
+            "add_sf_tags_alloc_activate_1"
+        ]
+        assert [t.name for t in get_report(rf, "?search=tasks.refresh").context_data["page_obj"]] == [
+            "refresh_ncq_eligibility"
+        ]
 
     @pytest.mark.parametrize(
         ("state", "expected"),
@@ -211,9 +217,8 @@ class TestCompletedTasks:
             ("success", ["fine"]),
             ("failed", ["open", "signed_off"]),
             ("unacknowledged", ["open"]),
-            ("acknowledged", ["signed_off"]),
-            ("scheduled", []),
-            ("queued", []),
+            ("in_flight", []),
+            ("waiting", []),
         ],
     )
     def test_state_filter(self, rf, state, expected):
@@ -251,21 +256,21 @@ class TestCompletedTasks:
         second_page = get_report(rf, "?page=2")
 
         assert first_page.context_data["is_paginated"] is True
-        assert first_page.context_data["task_count"] == 55
+        assert first_page.context_data["run_count"] == 55
         assert len(first_page.context_data["page_obj"].object_list) == 50
         assert len(second_page.context_data["page_obj"].object_list) == 5
 
     def test_filters_are_preserved_in_pagination_links(self, rf):
         make_task("a" * 32, "indexing")
 
-        response = get_report(rf, "?name=index&state=success")
+        response = get_report(rf, "?search=index&state=success")
 
-        assert response.context_data["filter_parameters"] == "name=index&state=success&"
+        assert response.context_data["filter_parameters"] == "search=index&state=success&show=tasks&"
 
 
 @pytest.mark.django_db
 @pytest.mark.urls("tufts_local.tests.urls")
-class TestPendingTasks:
+class TestSchedules:
     def make_pending_schedule(self, task_name="add_sf_tags_alloc_activate_7", group="starfish"):
         return create_schedule(
             "tufts_local.tasks.index_new_allocation",
@@ -280,20 +285,17 @@ class TestPendingTasks:
 
         response = get_report(rf)
 
-        rows = response.context_data["pending_rows"]
+        rows = response.context_data["schedule_rows"]
         assert len(rows) == 1
-        assert rows[0]["kind"] == "Scheduled"
         assert rows[0]["name"] == "add_sf_tags_alloc_activate_7"
         assert rows[0]["group"] == "starfish"
 
-    def test_schedule_is_filtered_by_name_and_state(self, rf):
+    def test_schedules_are_filtered_by_the_search(self, rf):
         self.make_pending_schedule()
 
-        assert get_report(rf, "?name=alloc_activate_7").context_data["pending_rows"]
-        assert not get_report(rf, "?name=refresh_ncq").context_data["pending_rows"]
-        assert get_report(rf, "?state=scheduled").context_data["pending_rows"]
-        assert not get_report(rf, "?state=queued").context_data["pending_rows"]
-        assert not get_report(rf, "?state=failed").context_data["pending_rows"]
+        assert get_report(rf, "?search=alloc_activate_7").context_data["schedule_rows"]
+        assert get_report(rf, "?search=index_new_allocation").context_data["schedule_rows"]
+        assert not get_report(rf, "?search=refresh_ncq").context_data["schedule_rows"]
 
     def test_exhausted_schedules_are_excluded(self, rf):
         schedule = self.make_pending_schedule()
@@ -301,7 +303,7 @@ class TestPendingTasks:
 
         response = get_report(rf)
 
-        assert response.context_data["pending_rows"] == []
+        assert response.context_data["schedule_rows"] == []
 
     def test_last_run_status_is_attached(self, rf):
         task = make_task("a" * 32, "add_sf_tags_alloc_activate_7", success=False)
@@ -310,9 +312,9 @@ class TestPendingTasks:
 
         response = get_report(rf)
 
-        assert response.context_data["pending_rows"][0]["last_run"].id == task.id
+        assert response.context_data["schedule_rows"][0]["last_run"].id == task.id
 
-    def test_pending_renders(self, rf):
+    def test_schedules_render(self, rf):
         self.make_pending_schedule()
 
         response = get_report(rf)
@@ -320,68 +322,6 @@ class TestPendingTasks:
 
         assert response.status_code == 200
         assert b"add_sf_tags_alloc_activate_7" in response.content
-
-
-@pytest.mark.django_db
-@pytest.mark.urls("tufts_local.tests.urls")
-class TestQueuedTasks:
-    """OrmQ rows only exist when Q_CLUSTER uses the ORM broker, so they're created directly here."""
-
-    def make_queued_task(self, name="update_approvers", group="starfish"):
-        payload = SignedPackage.dumps(
-            {
-                "id": "d" * 32,
-                "name": name,
-                "group": group,
-                "func": "tufts_local.tasks.update_sf_approver_tags",
-                "args": (1,),
-                "kwargs": {},
-            }
-        )
-        return OrmQ.objects.create(key="default", payload=payload)
-
-    def test_queued_task_is_listed(self, rf):
-        self.make_queued_task()
-
-        response = get_report(rf)
-
-        rows = response.context_data["pending_rows"]
-        assert len(rows) == 1
-        assert rows[0]["kind"] == "Queued"
-        assert rows[0]["name"] == "update_approvers"
-        assert rows[0]["group"] == "starfish"
-        assert rows[0]["detail"] == "Waiting"
-
-    def test_queued_task_is_filtered(self, rf):
-        self.make_queued_task()
-
-        assert get_report(rf, "?name=approvers").context_data["pending_rows"]
-        assert not get_report(rf, "?name=index").context_data["pending_rows"]
-        assert get_report(rf, "?state=queued").context_data["pending_rows"]
-        assert not get_report(rf, "?state=scheduled").context_data["pending_rows"]
-
-    def test_unreadable_payload_does_not_break_the_page(self, rf):
-        OrmQ.objects.create(key="default", payload="not a signed package")
-
-        response = get_report(rf)
-        response.render()
-
-        assert response.status_code == 200
-        assert response.context_data["pending_rows"][0]["func"] == "unreadable payload"
-
-    def test_queued_sorts_ahead_of_scheduled(self, rf):
-        self.make_queued_task()
-        create_schedule(
-            "tufts_local.tasks.index_new_allocation",
-            7,
-            schedule_type=Schedule.ONCE,
-            next_run=timezone.now() + datetime.timedelta(minutes=5),
-            q_options={"task_name": "add_sf_tags_alloc_activate_7", "group": "starfish"},
-        )
-
-        response = get_report(rf)
-
-        assert [row["kind"] for row in response.context_data["pending_rows"]] == ["Queued", "Scheduled"]
 
 
 @pytest.mark.django_db
@@ -454,7 +394,7 @@ class TestAutoRefresh:
         response = get_report(rf, "?state=success&page=2")
         response.render()
 
-        assert b'hx-get="/task-report/?state=success&amp;page=2"' in response.content
+        assert b'hx-get="/task-report/?state=success&amp;show=tasks&amp;page=2"' in response.content
 
     def test_refresh_interval_is_published_to_the_template(self, rf):
         response = get_report(rf)
@@ -537,7 +477,7 @@ class TestIgnoredTasks:
 
         assert [t.name for t in response.context_data["page_obj"]] == ["indexing"]
 
-    def test_pending_rows_are_ignored_too(self, rf):
+    def test_schedules_are_ignored_too(self, rf):
         create_schedule(
             "tufts_local.tasks.index_new_allocation",
             7,
@@ -549,7 +489,7 @@ class TestIgnoredTasks:
 
         response = get_report(rf)
 
-        assert response.context_data["pending_rows"] == []
+        assert response.context_data["schedule_rows"] == []
 
     def test_ignored_tasks_are_hidden_silently(self, rf):
         make_task("a" * 32, "add_sf_tags_alloc_activate_1")
@@ -570,7 +510,7 @@ class TestIgnoredTasks:
 
         response = get_report(rf)
 
-        assert response.context_data["task_count"] == 1
+        assert response.context_data["run_count"] == 1
 
 
 class TestIgnoredTaskModel:
@@ -807,8 +747,8 @@ class TestAckColumn:
         response = get_report(rf, "?state=failed")
         response.render()
 
-        assert response.context_data["return_to"] == "state=failed&page=1"
-        assert b'value="state=failed&amp;page=1"' in response.content
+        assert response.context_data["return_to"] == "state=failed&show=tasks&page=1"
+        assert b'value="state=failed&amp;show=tasks&amp;page=1"' in response.content
 
     def test_the_acknowledgement_comes_back_with_the_row(self, rf):
         """Every row asks whether it has been acknowledged. Without select_related that is
@@ -823,7 +763,7 @@ class TestAckColumn:
 
 @pytest.mark.django_db
 @pytest.mark.urls("tufts_local.tests.urls")
-class TestAcknowledgeAllShown:
+class TestAcknowledgeAll:
     def rendered(self, rf, query=""):
         response = get_report(rf, query)
         response.render()
@@ -838,31 +778,25 @@ class TestAcknowledgeAllShown:
 
         content = self.rendered(rf).content.decode()
 
-        assert "Acknowledge all shown (2 unacknowledged failures)" in content
+        assert "Acknowledge all (2 unacknowledged failures)" in content
         assert 'action="/task-acknowledge-bulk/?before=' in content
 
-    def test_follows_the_filters(self, rf):
+    @pytest.mark.parametrize("query", ["?search=ncq", "?state=success", "?show=tasks&started=7d"])
+    def test_covers_every_failure_whatever_the_filters(self, rf, query):
+        """Like an alert's Acknowledge button: the filters choose what's listed, not what this covers."""
         make_task("a" * 32, "index_new_allocation", success=False)
         make_task("b" * 32, "refresh_ncq_eligibility", success=False)
 
-        response = self.rendered(rf, "?name=index")
+        response = self.rendered(rf, query)
 
-        assert response.context_data["unacknowledged_count"] == 1
-        assert "name=index" in response.context_data["acknowledge_all_url"]
-
-    @pytest.mark.parametrize(("state", "count"), [("failed", 1), ("unacknowledged", 1), ("success", 0), ("queued", 0)])
-    def test_follows_the_state(self, rf, state, count):
-        """A state that hides the unacknowledged failures hides the button that would acknowledge them."""
-        make_task("a" * 32, "boom", success=False)
-
-        response = self.rendered(rf, f"?state={state}")
-
-        assert response.context_data["unacknowledged_count"] == count
+        assert response.context_data["unacknowledged_count"] == 2
+        assert response.context_data["acknowledge_all_url"].startswith("/task-acknowledge-bulk/?before=")
+        assert "&" not in response.context_data["acknowledge_all_url"]
 
     def test_not_offered_when_nothing_needs_it(self, rf):
         make_task("a" * 32, "fine")
 
-        assert "Acknowledge all shown" not in self.rendered(rf).content.decode()
+        assert "Acknowledge all" not in self.rendered(rf).content.decode()
 
     def test_the_poll_skips_counting(self, rf):
         """The form is outside the polled tables, so an htmx refresh has no use for the count."""
@@ -931,23 +865,26 @@ class TestSummaryCounts:
 
     def test_the_counts_follow_the_filters(self, rf):
         """They describe the tasks listed below them, so the two can't disagree."""
-        make_task("a" * 32, "index_new_allocation", success=False, minutes_ago=1)
-        make_task("b" * 32, "refresh_ncq_eligibility", success=True, minutes_ago=1)
+        make_task("a" * 32, "index_new_allocation", success=True, minutes_ago=1)
+        make_task("b" * 32, "refresh_ncq_eligibility", success=False, minutes_ago=1)
 
-        by_name = get_report(rf, "?name=index")
+        # make_task gives every task the same function, so search by a name
+        by_name = get_report(rf, "?search=ncq")
         by_state = get_report(rf, "?state=success")
 
         assert period_counts(by_name, "Last 2 hours") == ({"Succeeded": 0, "Failed": 1, "Acknowledged": 0}, 1)
         assert period_counts(by_state, "Last 2 hours") == ({"Succeeded": 1, "Failed": 0, "Acknowledged": 0}, 1)
 
-    def test_ignored_tasks_are_left_out(self, rf):
+    def test_ignored_tasks_are_left_out_unless_they_failed(self, rf):
+        """As in the lists below: an ignored failure still counts as a failure on the report."""
         make_task("a" * 32, "add_sf_tags_alloc_activate_1", minutes_ago=1)
+        make_task("c" * 32, "add_sf_tags_alloc_activate_2", success=False, minutes_ago=1)
         make_task("b" * 32, "refresh_ncq_eligibility", minutes_ago=1)
         IgnoredTask.objects.create(field=IgnoredTask.NAME, pattern="add_sf_tags")
 
         response = get_report(rf)
 
-        assert period_counts(response, "Last 2 hours")[1] == 1
+        assert period_counts(response, "Last 2 hours") == ({"Succeeded": 1, "Failed": 1, "Acknowledged": 0}, 2)
 
     def test_the_labels_follow_the_recent_window_setting(self, rf, settings):
         settings.TASK_RECENT_WINDOW_HOURS = 1
@@ -996,27 +933,27 @@ class TestSummaryCounts:
 @pytest.mark.django_db
 @pytest.mark.urls("tufts_local.tests.urls")
 class TestFoldingSections:
-    """Pending and the summary counts fold away, and the page remembers how the reader left them."""
+    """In flight, the schedules and the summary counts fold away, and the page remembers how the
+    reader left them."""
 
     def rendered(self, rf, htmx=False):
         response = get_report(rf, htmx=htmx)
         response.render()
         return response.content.decode()
 
-    def test_pending_starts_open(self, rf):
+    def test_in_flight_starts_open(self, rf):
         content = self.rendered(rf)
 
-        assert '<div id="pending-tasks" class="collapse show" data-remember-collapse>' in content
-        assert 'href="#pending-tasks"\n     role="button" aria-expanded="true"' in content
+        assert '<div id="in-flight" class="collapse show" data-remember-collapse>' in content
 
-    def test_the_summary_starts_closed(self, rf):
+    def test_the_schedules_and_the_summary_start_closed(self, rf):
         content = self.rendered(rf)
 
+        assert '<div id="schedules" class="collapse" data-remember-collapse>' in content
         assert '<div id="task-counts" class="collapse" data-remember-collapse>' in content
-        assert 'class="section-toggle collapsed' in content
         assert 'href="#task-counts"\n   role="button" aria-expanded="false"' in content
 
-    def test_pending_shows_its_count_in_the_heading(self, rf):
+    def test_the_schedules_show_their_count_in_the_heading(self, rf):
         create_schedule(
             "tufts_local.tasks.index_new_allocation",
             schedule_type=Schedule.ONCE,
@@ -1025,7 +962,7 @@ class TestFoldingSections:
 
         content = self.rendered(rf)
 
-        heading = content.split('href="#pending-tasks"', 1)[1].split("</h3>", 1)[0]
+        heading = content.split('href="#schedules"', 1)[1].split("</h3>", 1)[0]
         assert '<span class="badge bg-secondary">1</span>' in heading
 
     def test_the_page_remembers_and_restores_them(self, rf):
@@ -1040,7 +977,7 @@ class TestFoldingSections:
     def test_the_sections_come_back_with_every_poll(self, rf):
         content = self.rendered(rf, htmx=True)
 
-        assert content.count("data-remember-collapse") == 2
+        assert content.count("data-remember-collapse") == 3
 
 
 def store_raw_pickle(task_id, column, pickled_bytes):
@@ -1134,7 +1071,7 @@ class TestUnreadablePickles:
         assert task.result_message == ""
 
     def test_the_pickled_columns_are_fetched_once(self, rf):
-        """Each comes back as text for _unpickled, and is deferred so the page query doesn't
+        """Each comes back as text for unpickled(), and is deferred so the page query doesn't
         also select it for the field to unpickle: results can be large, and there are 50 a page."""
         make_task("a" * 32, "one")
 

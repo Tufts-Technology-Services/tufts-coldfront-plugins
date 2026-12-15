@@ -124,7 +124,8 @@ def test_a_held_run_is_a_warning():
     assert alert.severity == "warning"
     assert alert.title == "Disabled accounts: removals held"
     assert "300" in alert.detail and "25" in alert.detail
-    assert alert.link == "/task-report/?name=remove_disabled_project_users"
+    # any time: the alert reads the task's latest result, however old
+    assert alert.link == "/task-report/?search=remove_disabled_project_users&started=any"
 
 
 def test_a_held_run_followed_by_a_real_one_is_no_longer_reported():
@@ -143,7 +144,8 @@ def test_managers_removed_recently_are_one_info_alert():
     assert alert.severity == "info"
     assert alert.title == "Disabled accounts: 2 Managers removed in the last 7 days"
     assert "gonemgr (smithlab)" in alert.detail and "gonemgr2 (jonesdata)" in alert.detail
-    assert alert.link == "/task-report/?name=remove_disabled_project_users"
+    # any time: the alert reads the task's latest result, however old
+    assert alert.link == "/task-report/?search=remove_disabled_project_users&started=any"
 
 
 def test_managers_removed_longer_ago_drop_off(settings):

@@ -119,7 +119,8 @@ def task_failure_alerts():
     recent_start = now - datetime.timedelta(hours=hours)
     days = failure_alert_days()
     earliest = now - datetime.timedelta(days=days) if days else None
-    link = reverse("task-report")
+    # the report's own default is the last 24 hours, and these alerts go back further
+    link = f"{reverse('task-report')}?{urlencode({'started': 'any', 'state': 'unacknowledged'})}"
 
     # Each alert's Acknowledge button covers the window it counted, bounded by this moment, so
     # it acknowledges what the alert said and not a failure that arrived after it was checked.

@@ -66,7 +66,7 @@ class TaskAcknowledgement(models.Model):
     Acknowledged failures stop raising the failed-task alerts (task_failures.py), so the alerts
     mean 'something needs looking at' rather than 'the queue has a history'. Deleting the
     acknowledgement brings the failure back. Created one at a time from the task report, or in
-    bulk from an alert or the report's "Acknowledge all shown".
+    bulk from an alert, a run's Ack or the report's "Acknowledge all".
 
     Not to be confused with IgnoredTask, which is a standing pattern rule that hides whole
     classes of task from the report forever. This is one-shot, about one task that has

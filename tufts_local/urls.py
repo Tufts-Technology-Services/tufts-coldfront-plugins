@@ -80,6 +80,12 @@ urlpatterns = [
         name="task-acknowledge-bulk",
     ),
     path(
+        # a run's key: its top task's id, or a chain's group
+        "task-acknowledge-run/<str:run_key>/",
+        views.acknowledge_run,
+        name="task-acknowledge-run",
+    ),
+    path(
         "task-unacknowledge/<str:task_id>/",
         views.unacknowledge_task,
         name="task-unacknowledge",
