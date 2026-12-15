@@ -9,6 +9,13 @@ each person sees only the alerts of the sources whose audience includes them.
 This describes what is built. Project alerts for PIs, Approvers and project members are
 planned in [alert-audiences-plan.md](alert-audiences-plan.md) but not built.
 
+Since 2026-12-15 the task pages are a plugin of their own,
+[coldfront-task-monitor](https://github.com/Tufts-Technology-Services/coldfront-task-monitor)
+(`task_monitor`): the task report, acknowledgements, ignore rules, queue health and the rules for
+which failures need attention. The alerts stay in `tufts_local`, in `task_alerts.py`, built on
+task_monitor's functions. Below, file names without a package are `tufts_local`'s, and
+`task_monitor/` marks the plugin's.
+
 ## What's implemented
 
 ### For staff and superusers
@@ -74,13 +81,14 @@ The task queue panel when healthy (collapsed), degraded and with the broker down
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `TASK_RECENT_WINDOW_HOURS` | 24 | How far back counts as recent: the critical task alert's window, and the first period in the task report's summary counts. A whole number of hours, at least 1. |
-| `TASK_FAILURE_ALERT_DAYS` | 7 | How far back the warning task alert counts older failures. A whole number of days, at least 1, or `None` for no limit. |
+| `TASK_RECENT_WINDOW_HOURS` | 24 | task_monitor's: how far back counts as recent: the critical task alert's window, and the first period in the task report's summary counts. A whole number of hours, at least 1. |
+| `TASK_FAILURE_ALERT_DAYS` | 7 | task_monitor's: how far back the warning task alert counts older failures. A whole number of days, at least 1, or `None` for no limit. |
 | `ALLOCATION_REQUEST_ALERT_DAYS` | 1 | How many days an allocation request may wait for review before it raises an alert. A whole number of days, at least 0. With 0, every waiting request counts. |
 | `DISABLED_ACCOUNT_ALERT_DAYS` | 7 | How many days a run's removed Managers, and projects it left without an approver, stay on the alerts list. A whole number of days, at least 1. |
 
-All three are read on every check, so changing one needs no code change. Django system checks
-(`checks.py`, `tufts_local.E001` to `E003`) reject bad values, so a typo stops
+All of them are read on every check, so changing one needs no code change. Django system checks
+reject bad values (`task_monitor.E001` and `E002` for the task settings, `tufts_local.E003` for
+`ALLOCATION_REQUEST_ALERT_DAYS`), so a typo stops
 `manage.py check` and `migrate` at deploy time. In coldfront-ansible, set them through
 `coldfront_settings`.
 
@@ -102,7 +110,7 @@ connections would make each queue check wait indefinitely.
  └───────────────────────────────────────────────────────────────────────────┘
                  │                                │
                  ▼                                ▼
-  views/alerts.py                        views/task_report.py
+  views/alerts.py                        task_monitor/views/report.py
   alert_indicator, alert_list            task_report (+ queue_health in context)
                  │                                │
                  ▼                                │
@@ -116,14 +124,14 @@ connections would make each queue check wait indefinitely.
    └─ sorts danger → warning → info               │
                  │                                │
        ┌─────────┴─ registry of sources, each with an audience ──────────┐
-       │ 'task queue'          → queue_health.task_queue_alerts()        │
-       │ 'background tasks'    → task_failures.task_failure_alerts()     │
+       │ 'task queue'          → task_alerts.task_queue_alerts()         │
+       │ 'background tasks'    → task_alerts.task_failure_alerts()       │
        │ 'allocation requests' → review_alerts.allocation_request_alerts()│
        │ 'project reviews'     → review_alerts.project_review_alerts()   │
        └─────────┬───────────────────────────────────────────────────────┘
                  ▼                                │
-  queue_health.py                                 │
-  task_queue_alerts()  ── alerts only if red      │
+  task_monitor/queue_health.py                    │
+  (task_alerts.task_queue_alerts(): red only)     │
   get_task_queue_health() ◀───────────────────────┘
    ├─ broker.queue_size() (also the reachability check), info()
    └─ Stat.get_all()  reads signed heartbeats
@@ -160,7 +168,7 @@ from it.
 
 ### `QueueHealth`
 
-A frozen dataclass in `queue_health.py`.
+A frozen dataclass in `task_monitor/queue_health.py`.
 
 - **Fields:** `broker_ok`, `broker_error`, `broker_info`, `queued` and `clusters` (a
   list of `ClusterStatus`).
@@ -179,7 +187,7 @@ A frozen dataclass in `queue_health.py`.
 
 ### `ClusterStatus`
 
-A frozen dataclass in `queue_health.py`.
+A frozen dataclass in `task_monitor/queue_health.py`.
 
 - **Fields:** `host`, `cluster_id`, `status`, `workers` and `started`.
 - **`is_running`:** the status is Idle or Working and the cluster has at least one
@@ -208,7 +216,9 @@ is the source's decision:
 There is no general alert-acknowledgement model. One would need a stable identity for each
 alert and a rule for when it comes back, such as an expiry. Add it when a source has nothing
 of its own to acknowledge. Acknowledging also clears the cached alerts in the process that
-handled it, so the person who acted sees the alert go at once.
+handled it, so the person who acted sees the alert go at once: task_monitor sends
+`acknowledgements_changed`, and `task_alerts.forget_alerts_when_acknowledgements_change`,
+connected in `LocalConfig.ready()`, clears them.
 
 **Alert sources.** A source is any function registered with
 `@register_alert_source('name', audience=...)` that takes no arguments and returns a list of
@@ -216,7 +226,7 @@ handled it, so the person who acted sees the alert go at once.
 the source's alerts: `staff` (the default), `superusers`, or `with_permission('app.codename')`.
 A source's "Could not check" warning goes to the same audience. To add a new type of alert,
 write a source in a module that `LocalConfig.ready()` imports. `apps.py` does this for
-`queue_health`, `task_failures` and `review_alerts`. Test each source by calling it
+`task_alerts`, `review_alerts` and `disabled_account_alerts`. Test each source by calling it
 directly: inside the alerts list, a bug in one shows up only as a "Could not check" warning.
 
 **Alerts are checked at most every 15 seconds.** The navbar polls every 30 seconds from
@@ -232,13 +242,20 @@ check turns retries off on its own Redis client (`_get_broker_without_retries`).
 keeps its retries, because `get_broker()` builds a new client on each call. The first
 command, `queue_size()`, doubles as the reachability check, so there is no separate ping.
 
-**Task failures share one set of rules.** `task_failures.py` owns "which failures still
-need attention": the ignore list helpers and `unacknowledged_failures()`. The task report
+**Task failures share one set of rules.** `task_monitor/failures.py` owns "which failures still
+need attention": the ignore list helpers, `unacknowledged_failures()` and `failures_between()`. The task report
 and the alert both use them, so the report's counts explain the alert rather than contradict
 it. The report's summary counts (collapsed by default, at the top of Completed) have two
 periods, split at `TASK_RECENT_WINDOW_HOURS`, and follow the report's filters.
 
 ## Changes
+
+- **2026-12-15, moved to task_monitor:** `queue_health.py`, the rules in `task_failures.py`
+  (now `task_monitor/failures.py`), the task report and acknowledgement views, their templates,
+  `IgnoredTask` and `TaskAcknowledgement` (migration `0003` drops them, after task_monitor's
+  `0002` copies their rows), and checks E001 and E002. The two task alert sources moved to
+  `task_alerts.py`, with their tests in `test_task_alerts.py`. The entries below describe the
+  layout before that.
 
 - **New in `tufts_local`:**
   - `alerts.py`, `queue_health.py`, `task_failures.py`, `checks.py` and `views/alerts.py`
