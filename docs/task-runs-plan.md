@@ -208,9 +208,19 @@ After phase 1 is deployed. **First check p01's `IgnoredTask` table** for group r
 replace each with a name-prefix rule, or those tasks reappear on the report.
 
 - tufts_local: `starfish` (`index_new_allocation`, `update_sf_approver_tags`, `set_sf_owner_tag`).
-- user-management: `admin_group`.
+  Built 2026-12-14, branch `drop-starfish-group`: the group is gone from all three; the task names, which
+  ignore rules match on, are unchanged. A Starfish task queued in a request heads a run of its own, and
+  `index_new_allocation`'s retries go beneath its first attempt. Read-only check for the ignore rules:
+  `coldfront-ansible/shell-scripts/category_group_check.py`.
+- user-management: `admin_group`. Built 2026-12-14, branch `drop-admin-group-group`.
 - account_signup: `account_creation`, `user_attributes`, `status_check`. The hour-later `create_home`
-  retry is a hand-made Schedule, so it passes `current_task_id()` as its group itself.
+  retry is a hand-made Schedule, so it passes `current_task_id()` as its group itself. Built
+  2026-12-14, branch `drop-category-groups`, with coldfront-utils relocked from 0.6.0 to 0.8.0 (the
+  hosts already have it through the fork's lock). As built, the hand-made Schedule is gone instead:
+  `create_home` is `@reschedulable` (every 60 minutes, up to 6 times, then it fails and sends
+  `hpc_account_provisioning_failed`), so its retries go beneath the first attempt. `status_check` is
+  dropped too, so the status lookups need name-prefix ignore rules (`user_context_`,
+  `su_user_context_`) if they're ignored by group now.
 - account_signup `get_user_context` (~2,100 rows on p01): `save=False` or cached only (check how the page
   reads the result: a cached task needs `result_cached`), and look for a way to get the information on
   page view without a task. Its own small piece of work.

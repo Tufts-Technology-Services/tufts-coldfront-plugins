@@ -164,9 +164,9 @@ def index_task_options(allocation_id, **_):
     """django-q options for every run of index_new_allocation, its retries included.
 
     The task name is the one it had when activation started it: the task report's ignore rules
-    match on it.
+    match on it. No group, so each retry goes beneath the first attempt on the task report.
     """
-    return {"task_name": f"add_sf_tags_alloc_activate_{allocation_id}", "group": "starfish"}
+    return {"task_name": f"add_sf_tags_alloc_activate_{allocation_id}"}
 
 
 @reschedulable(retries=5, wait=5, q_options=index_task_options)

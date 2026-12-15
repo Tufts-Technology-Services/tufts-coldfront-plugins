@@ -117,7 +117,8 @@ class TestUpdateProjectOwnerViewSubmit:
             (set_sf_owner_tag, 8),
             (update_sf_approver_tags, 42),
         ]
-        assert {c.kwargs["q_options"]["group"] for c in mock_async.call_args_list} == {"starfish"}
+        # each its own run on the task report, not lumped into a "starfish" group
+        assert not any("group" in c.kwargs["q_options"] for c in mock_async.call_args_list)
 
     @pytest.mark.urls("tufts_local.urls")
     @patch("tufts_local.views.update_project_owner_view.async_task", side_effect=ConnectionError("broker down"))

@@ -55,12 +55,12 @@ class UpdateProjectOwnerView(LoginRequiredMixin, UserPassesTestMixin, FormView):
                 async_task(
                     set_sf_owner_tag,
                     allocation.id,
-                    q_options={"task_name": f"sf_owner_tag_{allocation.id}", "group": "starfish"},
+                    q_options={"task_name": f"sf_owner_tag_{allocation.id}"},
                 )
             async_task(
                 update_sf_approver_tags,
                 project.id,
-                q_options={"task_name": f"sf_approver_tags_{project.id}", "group": "starfish"},
+                q_options={"task_name": f"sf_approver_tags_{project.id}"},
             )
         except Exception:
             logger.exception(f"Could not queue the Starfish tag updates for project {project.id}")

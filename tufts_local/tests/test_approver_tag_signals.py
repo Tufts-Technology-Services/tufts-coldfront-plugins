@@ -44,7 +44,8 @@ def add_member(project, username, role, status):
 def assert_queued_for(queued, project):
     queued.assert_called_once()
     assert queued.call_args.args == (update_sf_approver_tags, project.pk)
-    assert queued.call_args.kwargs["q_options"] == {"task_name": f"sf_approver_tags_{project.pk}", "group": "starfish"}
+    # no group: one queued in a task goes beneath it, and one queued in a request heads a run of its own
+    assert queued.call_args.kwargs["q_options"] == {"task_name": f"sf_approver_tags_{project.pk}"}
 
 
 def test_adding_a_manager_queues_the_tags(project, roles, statuses, queued, committed):
