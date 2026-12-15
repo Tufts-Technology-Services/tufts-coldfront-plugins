@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup: Background Task Report with runs</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css">
+<style>
+  body { padding: 1.5rem 2rem; }
+  .section-toggle .fa-chevron-right, .run-toggle .fa-chevron-right { transition: transform .15s; }
+  .section-toggle:not(.collapsed) .fa-chevron-right,
+  .run-toggle:not(.collapsed) .fa-chevron-right { transform: rotate(90deg); }
+  .run-toggle { width: 1.25rem; display: inline-block; }
+  /* a child row: indented, with a tree line on the left */
+  tr.child td.first { padding-left: calc(.5rem + var(--depth) * 1.6rem); position: relative; }
+  tr.child td.first::before {
+    content: ""; position: absolute; top: 0; bottom: 50%;
+    left: calc(.5rem + (var(--depth) - 1) * 1.6rem + .55rem);
+    border-left: 1px solid #adb5bd; border-bottom: 1px solid #adb5bd; width: .8rem;
+  }
+  tr.child { background: #fbfbfc; }
+  tr.child > td { font-size: .925em; }
+  .counts .badge { font-weight: 500; }
+  /* mockup notes, not part of the page */
+  .mock-note {
+    border: 2px dashed #e0a800; background: #fff8e1; color: #5c4400;
+    border-radius: .375rem; padding: .5rem .75rem; font-size: .875rem; margin: .5rem 0 1rem;
+  }
+  .mock-note b { color: #3d2d00; }
+  .mock-pin {
+    display: inline-block; background: #e0a800; color: #fff; border-radius: 50%;
+    width: 1.3rem; height: 1.3rem; line-height: 1.3rem; text-align: center;
+    font-size: .75rem; font-weight: 700; margin-left: .25rem; vertical-align: middle;
+  }
+  .func { font-family: var(--bs-font-monospace); font-size: .85em; }
+  .muted-dash { color: #adb5bd; }
+</style>
+</head>
+<body>
+
+<div class="mock-note">
+  <b>Mockup</b>, for the task report change in docs/task-groups-survey.md. Static HTML with made-up
+  data; the chevrons open and close. Yellow boxes and numbered pins are notes about the design and
+  aren't part of the page.
+</div>
+
+<h2>Background Task Report</h2>
+<p>
+  Tasks handled by the django-q cluster: what is running or waiting to run, and what has already run.
+  Tasks started by another task are listed beneath it, so each row is one piece of work with
+  everything it led to; open a row with its chevron. Search by what a task does or its name, or narrow
+  by plugin, time and state: a run is listed if any task in it matches. Each row says who started it.
+  Open a task's magnifier for everything about it.
+</p>
+
+<div class="d-sm-flex align-items-center gap-3 mb-3">
+  <form class="d-sm-flex align-items-center flex-wrap" onsubmit="return false">
+    <div class="me-2">
+      <label class="form-label small mb-0" for="f-search">Search</label>
+      <input id="f-search" class="form-control form-control-sm" placeholder="function or name, e.g. create_share, 2361">
+    </div>
+    <div class="me-2">
+      <label class="form-label small mb-0" for="f-plugin">Plugin</label>
+      <select id="f-plugin" class="form-select form-select-sm">
+        <option>All</option><option>storage</option><option>ticketing</option><option>user_management</option>
+        <option>account_signup</option><option>tufts_local</option><option>coldfront_billing</option>
+        <option>allocation_blueprint</option><option>coldfront (core)</option>
+      </select>
+    </div>
+    <div class="me-2">
+      <label class="form-label small mb-0" for="f-when">Started</label>
+      <select id="f-when" class="form-select form-select-sm">
+        <option>Last 24 hours</option><option>Last 7 days</option><option>Last 30 days</option><option>Any time</option>
+      </select>
+    </div>
+    <div class="me-2">
+      <label class="form-label small mb-0" for="f-state">State</label>
+      <select id="f-state" class="form-select form-select-sm">
+        <option>All</option><option>Running or queued</option><option>Waiting to retry</option>
+        <option>Has a failure</option><option>Unacknowledged failure</option><option>Success</option>
+      </select>
+    </div>
+    <div class="me-2">
+      <label class="form-label small mb-0" for="f-view">Show</label>
+      <select id="f-view" class="form-select form-select-sm">
+        <option>Runs, folded</option><option>Every task, one per row</option>
+      </select>
+    </div>
+    <div class="align-self-end">
+      <button class="btn btn-primary btn-sm me-1"><i class="fa fa-filter"></i> Filter</button>
+      <button class="btn btn-secondary btn-sm">Reset</button>
+    </div>
+  </form>
+  <div class="ms-sm-auto">
+    <button type="button" class="btn btn-sm border border-success d-inline-flex align-items-center gap-2 text-nowrap"
+            data-bs-toggle="modal" data-bs-target="#task-queue-modal"
+            title="Task queue: Running. Click for the broker and cluster detail.">
+      <span class="small">Task queue</span>
+      <span class="badge text-bg-success">Running</span>
+      <span class="small text-body-secondary d-none d-md-inline">1 cluster, 4 workers</span>
+    </button>
+  </div>
+</div>
+
+<div class="mock-note">
+  <span class="mock-pin">1</span> <b>Filters, only on real columns</b> (results, args and kwargs are
+  pickled, so the message, allocation and user can't be searched).
+  <ul class="mb-1">
+    <li><b>Search</b> replaces "Task name": it matches the name <i>or</i> the function, since most tasks
+      have a random django-q name. Names that carry an id (<code>add_sf_tags_alloc_activate_2361</code>)
+      still match on it.</li>
+    <li><b>Plugin</b> comes from the start of the function's path.</li>
+    <li><b>Started</b> is a time window, defaulting to the last 24 hours, so the page stays fast as
+      the table grows.</li>
+    <li><b>State</b> now includes running, queued and waiting to retry.</li>
+  </ul>
+  <b>Every filter matches runs:</b> a run is listed, whole, if any task in it matches. So searching
+  <code>resolve_allocation_ticket</code> shows the share run that filed the ticket, and "Has a failure"
+  shows runs with the failure inside. The report finds matching tasks and walks up their groups to the
+  top (one query per level). "Every task, one per row" is today's flat list, for when the folding gets
+  in the way. Not here: allocation or project (the allocation page panel, survey section 9) and user
+  (survey section 11).
+</div>
+
+<div class="alert alert-warning py-2 small" role="alert">
+  <i class="fa fa-exclamation-triangle"></i>
+  <b>django-q prunes successful tasks</b> (<code>save_limit</code> is 250). Pruning deletes the oldest
+  rows one at a time, which can delete a task and keep the tasks it started. Set <code>save_limit</code>
+  to 0 and use the age-based cleanup instead.
+  <span class="mock-pin">2</span>
+</div>
+<div class="mock-note">
+  <span class="mock-pin">2</span> <b>Only shown when <code>save_limit &gt; 0</code></b> (not the case at
+  Tufts). The same text comes from a system check in coldfront-utils.
+</div>
+
+<div class="d-flex justify-content-between align-items-center mb-2">
+  <div class="form-check">
+    <input type="checkbox" class="form-check-input" id="auto-refresh" checked>
+    <label class="form-check-label" for="auto-refresh">Auto-refresh every 5 seconds</label>
+  </div>
+  <span class="text-muted small"><i class="fa fa-refresh"></i> Updated just now</span>
+</div>
+
+<!-- ============ IN FLIGHT ============ -->
+<h3>
+  <a class="section-toggle text-reset text-decoration-none" data-bs-toggle="collapse" href="#in-flight">
+    <i class="fa fa-chevron-right small"></i> In flight
+  </a>
+  <span class="badge bg-secondary">3</span>
+</h3>
+<hr>
+<div id="in-flight" class="collapse show">
+<div class="mock-note">
+  <span class="mock-pin">3</span> <b>New: tasks running or queued right now</b>, from the short-lived
+  markers kept in django-q's Redis (plan, phase 1). On Redis, today's report can't show these at all. A task
+  started by another task appears inside that task's run below instead, so this list only has tasks
+  that start a run of their own. A row moves down to Runs when its last task finishes.
+</div>
+<div class="table-responsive">
+<table class="table table-sm align-middle">
+  <thead>
+    <tr>
+      <th>State</th><th>Name</th><th>Function</th><th>Started by</th><th>Since</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><span class="badge bg-primary"><i class="fa fa-spinner fa-spin"></i> Running</span></td>
+      <td>add_sf_tags_alloc_activate_2361</td>
+      <td class="func">tufts_local.tasks.index_new_allocation</td>
+      <td>jdoe01</td>
+      <td class="text-nowrap">12-14 16:02:11 <span class="text-muted small">(48s)</span></td>
+    </tr>
+    <tr>
+      <td><span class="badge bg-secondary"><i class="fa fa-clock-o"></i> Queued</span></td>
+      <td class="muted-dash">&mdash;</td>
+      <td class="func">ticketing.tasks.create_project_user_added_ticket</td>
+      <td>asmith02</td>
+      <td class="text-nowrap">12-14 16:02:50 <span class="text-muted small">(9s)</span></td>
+    </tr>
+    <tr>
+      <td><span class="badge bg-secondary"><i class="fa fa-clock-o"></i> Queued</span></td>
+      <td class="muted-dash">&mdash;</td>
+      <td class="func">user_management.tasks.add_project_user_to_group</td>
+      <td>asmith02</td>
+      <td class="text-nowrap">12-14 16:02:50 <span class="text-muted small">(9s)</span></td>
+    </tr>
+  </tbody>
+</table>
+</div>
+</div>
+
+<!-- ============ SCHEDULED ============ -->
+<h3 class="mt-4">
+  <a class="section-toggle collapsed text-reset text-decoration-none" data-bs-toggle="collapse" href="#scheduled">
+    <i class="fa fa-chevron-right small"></i> Schedules
+  </a>
+  <span class="badge bg-secondary">13</span>
+</h3>
+<hr>
+<div id="scheduled" class="collapse">
+<div class="mock-note">
+  <span class="mock-pin">4</span> <b>Today's Pending table, recurring schedules only.</b> One-off
+  schedules that are <code>@reschedulable</code> retries move into their run (see the share run below),
+  where they read "retry at 16:15" beneath the first attempt.
+</div>
+<table class="table table-sm">
+  <thead><tr><th>Name</th><th>Function</th><th>Next run</th><th>Repeats</th><th>Last run</th></tr></thead>
+  <tbody>
+    <tr><td>nightly grouper sync</td><td class="func">user_management.tasks.sync_all_project_users_from_external</td><td>12-15 06:00</td><td>Daily</td><td><span class="badge bg-success">Success</span> <span class="small text-muted">12-14 06:00</span></td></tr>
+    <tr><td>storage quotas</td><td class="func">storage.tasks.get_storage_quotas_batch</td><td>12-15 04:00</td><td>Daily</td><td><span class="badge bg-danger">1 failed</span> <span class="small text-muted">12-14 04:00</span></td></tr>
+    <tr><td colspan="5" class="text-muted small">&hellip; 11 more</td></tr>
+  </tbody>
+</table>
+</div>
+
+<!-- ============ RUNS ============ -->
+<h3 class="mt-4">Runs <span class="badge bg-secondary">412</span> <span class="small text-muted fw-normal fs-6">(1,968 tasks)</span></h3>
+<hr>
+<div class="mock-note">
+  <span class="mock-pin">5</span> <b>Each row is a top-level task (or a chain with no parent) with
+  everything beneath it.</b> The Status cell sums up the whole run, so a failure deep inside shows on
+  the folded row. Message and Started come from the run's first task. <b>Started by</b> is the acting
+  user from the task's result; failed tasks don't record one, so they show a dash
+  (survey section 11). Pagination counts runs.
+</div>
+
+<div class="table-responsive">
+<table class="table table-sm align-middle">
+  <thead>
+    <tr>
+      <th>Status</th>
+      <th>Function</th>
+      <th>Message</th>
+      <th>Started by</th>
+      <th>Started</th>
+      <th><span class="visually-hidden">Duration</span></th>
+      <th>Ack</th>
+    </tr>
+  </thead>
+  <tbody>
+
+    <!-- RUN A: storage share, expanded -->
+    <tr>
+      <td class="first text-nowrap counts">
+        <a class="run-toggle text-reset" data-bs-toggle="collapse" href=".run-a" role="button"><i class="fa fa-chevron-right"></i></a>
+        <span class="badge bg-success">Success</span>
+        <span class="badge text-bg-light border">6 tasks</span>
+      </td>
+      <td class="func">storage.tasks.create_share</td>
+      <td class="small">Queued create_project_share for allocation 2358
+        <button class="btn btn-link btn-sm p-0 align-baseline"><i class="fa fa-search-plus"></i></button></td>
+      <td>jdoe01</td>
+      <td class="text-nowrap">12-14 15:10:02</td>
+      <td class="text-nowrap small text-muted">31m</td>
+      <td></td>
+    </tr>
+    <tr class="child collapse show run-a" style="--depth:1">
+      <td class="first text-nowrap"><span class="badge text-bg-info">Waited</span></td>
+      <td class="func">storage.vast.project.create_project_share</td>
+      <td class="small">Group lab_x01 isn't in AD yet (runs again in 5 minutes, 4 retries left)
+        <button class="btn btn-link btn-sm p-0 align-baseline"><i class="fa fa-search-plus"></i></button></td>
+      <td>jdoe01</td><td class="text-nowrap">15:10:03</td><td class="small text-muted">1.2s</td><td></td>
+    </tr>
+    <tr class="child collapse show run-a" style="--depth:2">
+      <td class="first text-nowrap"><span class="badge text-bg-info">Waited</span> <span class="small text-muted">retry 1</span></td>
+      <td class="func">storage.vast.project.create_project_share</td>
+      <td class="small">Group lab_x01 isn't in AD yet (runs again in 5 minutes, 3 retries left)</td>
+      <td>jdoe01</td><td class="text-nowrap">15:15:04</td><td class="small text-muted">1.1s</td><td></td>
+    </tr>
+    <tr class="child collapse show run-a" style="--depth:2">
+      <td class="first text-nowrap"><span class="badge bg-success">Success</span> <span class="small text-muted">retry 2</span></td>
+      <td class="func">storage.vast.project.create_project_share</td>
+      <td class="small">Created /projects/lab_x01, quota 10 TB (read back 10.0 TB)</td>
+      <td>jdoe01</td><td class="text-nowrap">15:20:05</td><td class="small text-muted">4.8s</td><td></td>
+    </tr>
+    <tr class="child collapse show run-a" style="--depth:3">
+      <td class="first text-nowrap"><span class="badge bg-success">Success</span></td>
+      <td class="func">ticketing.tasks.resolve_allocation_ticket</td>
+      <td class="small">Resolved INC0012345</td>
+      <td>jdoe01</td><td class="text-nowrap">15:20:11</td><td class="small text-muted">2.3s</td><td></td>
+    </tr>
+    <tr class="child collapse show run-a" style="--depth:3">
+      <td class="first text-nowrap"><span class="badge bg-success">Success</span></td>
+      <td class="func">storage.directory_structure.tasks.create_folders</td>
+      <td class="small">Created 3 member folders</td>
+      <td>jdoe01</td><td class="text-nowrap">15:20:12</td><td class="small text-muted">11.0s</td><td></td>
+    </tr>
+    <tr class="child collapse show run-a">
+      <td colspan="7" class="p-0 border-0">
+        <div class="mock-note m-2">
+          <span class="mock-pin">6</span> <b>Retries sit beneath the first attempt</b>, numbered, two
+          levels deep (survey decision 1). What the successful retry started (the ticket, the folders)
+          sits beneath that retry. Task names are in the magnifier, as today.<br>
+          <b>"Waited" is display only.</b> django-q saves these attempts as successes, and they stay that
+          way, so acknowledgements and failure alerts are unchanged. The report labels a successful row
+          "Waited" when its result is <code>@reschedulable</code>'s: a <code>message</code> starting
+          <code>scheduled:</code>, with <code>retries_left</code> and <code>next_run</code>. The "Success"
+          filter leaves them out, and the counts-by-period summary counts them in a column of their own.
+          While a retry's schedule hasn't run yet, the run's status reads "Waiting to retry &middot; 16:15".
+        </div>
+      </td>
+    </tr>
+
+    <!-- RUN B: storage nightly dispatcher with a failure inside, folded -->
+    <tr class="table-danger">
+      <td class="first text-nowrap counts">
+        <a class="run-toggle collapsed text-reset" data-bs-toggle="collapse" href=".run-b" role="button"><i class="fa fa-chevron-right"></i></a>
+        <span class="badge bg-danger">1 failed</span>
+        <span class="badge text-bg-light border">7 tasks</span>
+      </td>
+      <td class="func">storage.tasks.get_storage_quotas_batch</td>
+      <td class="small">Queued quota batches for 6 resources
+        <button class="btn btn-link btn-sm p-0 align-baseline"><i class="fa fa-search-plus"></i></button></td>
+      <td class="muted-dash">&mdash;</td>
+      <td class="text-nowrap">12-14 04:00:00</td>
+      <td class="text-nowrap small text-muted">41s</td>
+      <td><span class="badge text-bg-warning">1 to ack</span></td>
+    </tr>
+    <tr class="child collapse run-b" style="--depth:1">
+      <td class="first text-nowrap"><span class="badge bg-success">Success</span></td>
+      <td class="func">storage.vast.get_quotas_batch</td>
+      <td class="small">rstore: updated 652, unmatched 129</td>
+      <td class="muted-dash">&mdash;</td><td class="text-nowrap">04:00:01</td><td class="small text-muted">28.0s</td><td></td>
+    </tr>
+    <tr class="child collapse run-b" style="--depth:1">
+      <td class="first text-nowrap"><span class="badge bg-danger">Failed</span></td>
+      <td class="func">storage.vast.get_quotas_batch</td>
+      <td class="small">ReadTimeout: GET /quotas/ (read timeout=75)
+        <button class="btn btn-link btn-sm p-0 align-baseline"><i class="fa fa-search-plus"></i></button></td>
+      <td class="muted-dash">&mdash;</td><td class="text-nowrap">04:00:01</td><td class="small text-muted">75.1s</td>
+      <td><button class="btn btn-sm btn-outline-success py-0">Ack</button></td>
+    </tr>
+    <tr class="child collapse run-b" style="--depth:1">
+      <td class="first text-nowrap"><span class="badge bg-success">Success</span></td>
+      <td class="func">storage.truenas.get_quotas_batch</td>
+      <td class="small">tier2: updated 41</td>
+      <td class="muted-dash">&mdash;</td><td class="text-nowrap">04:00:02</td><td class="small text-muted">6.4s</td><td></td>
+    </tr>
+    <tr class="child collapse run-b">
+      <td colspan="7" class="text-muted small first" style="padding-left:2.1rem">&hellip; 3 more, all Success</td>
+    </tr>
+
+    <!-- mock note for run B -->
+    <tr><td colspan="7" class="p-0 border-0">
+      <div class="mock-note m-2">
+        <span class="mock-pin">7</span> <b>A failure inside a folded run</b> turns the row red and shows
+        "1 to ack". Acknowledging happens on the failed task itself once the run is open (or with
+        "Acknowledge all shown", as today). Scheduled runs show no user until the scheduled tasks get
+        the service account as their acting user. Open this run with its chevron.
+      </div>
+    </td></tr>
+
+    <!-- RUN C: headless chain (nightly sync batches), folded -->
+    <tr>
+      <td class="first text-nowrap counts">
+        <a class="run-toggle collapsed text-reset" data-bs-toggle="collapse" href=".run-c" role="button"><i class="fa fa-chevron-right"></i></a>
+        <span class="badge bg-success">Success</span>
+        <span class="badge text-bg-light border">28 tasks</span>
+        <span class="badge text-bg-light border" title="A chain with no parent task"><i class="fa fa-link"></i> chain</span>
+      </td>
+      <td class="func">user_management.tasks.sync_project_users_batch &times;27, then summarise_project_user_sync</td>
+      <td class="small">Added 3 and brought back 1 external group members across 662 projects; skipped 0 the directory doesn't know and 2 with disabled accounts.
+        <button class="btn btn-link btn-sm p-0 align-baseline"><i class="fa fa-search-plus"></i></button></td>
+      <td class="muted-dash">&mdash;</td>
+      <td class="text-nowrap">12-14 06:00:03</td>
+      <td class="text-nowrap small text-muted">7m 12s</td>
+      <td></td>
+    </tr>
+    <tr class="child collapse run-c" style="--depth:1">
+      <td class="first text-nowrap"><span class="badge bg-success">Success</span> <span class="small text-muted">1 of 27</span></td>
+      <td class="func">user_management.tasks.sync_project_users_batch</td>
+      <td class="small">Synced 25 projects</td>
+      <td class="muted-dash">&mdash;</td><td class="text-nowrap">06:00:03</td><td class="small text-muted">16.2s</td><td></td>
+    </tr>
+    <tr class="child collapse run-c">
+      <td colspan="7" class="text-muted small first" style="padding-left:2.1rem">&hellip; 26 more batches, then the summary</td>
+    </tr>
+    <tr><td colspan="7" class="p-0 border-0">
+      <div class="mock-note m-2">
+        <span class="mock-pin">8</span> <b>A chain with no parent task</b> (a shared 32-hex group that
+        isn't a task id) is one row, labelled from its functions, and its Message is the last link's,
+        here the summary's. The nightly sync's kickoff is a separate row today; a later change can put
+        the chain beneath it.
+      </div>
+    </td></tr>
+
+    <!-- RUN D: single task -->
+    <tr>
+      <td class="first text-nowrap">
+        <span class="run-toggle"></span>
+        <span class="badge bg-success">Success</span>
+      </td>
+      <td class="func">ticketing.tasks.resolve_allocation_change_ticket</td>
+      <td class="small">Resolved INC0012299
+        <button class="btn btn-link btn-sm p-0 align-baseline"><i class="fa fa-search-plus"></i></button></td>
+      <td>asmith02</td>
+      <td class="text-nowrap">12-14 14:41:30</td>
+      <td class="text-nowrap small text-muted">2.0s</td>
+      <td></td>
+    </tr>
+
+    <!-- RUN E: failed single task -->
+    <tr class="table-danger">
+      <td class="first text-nowrap">
+        <span class="run-toggle"></span>
+        <span class="badge bg-danger">Failed</span>
+      </td>
+      <td class="func">allocation_blueprint.tasks.apply_blueprint</td>
+      <td class="small">KeyError: 'Storage Path'
+        <button class="btn btn-link btn-sm p-0 align-baseline"><i class="fa fa-search-plus"></i></button></td>
+      <td class="muted-dash" title="Not recorded for failed tasks">&mdash;</td>
+      <td class="text-nowrap">12-14 13:05:44</td>
+      <td class="text-nowrap small text-muted">0.3s</td>
+      <td><button class="btn btn-sm btn-outline-success py-0">Ack</button></td>
+    </tr>
+    <tr><td colspan="7" class="p-0 border-0">
+      <div class="mock-note m-2">
+        <span class="mock-pin">9</span> <b>A task with nothing beneath it</b> looks like today's row,
+        with no chevron. Failed rows have no user (it isn't recorded for failures); hovering the dash
+        says so.
+      </div>
+    </td></tr>
+
+  </tbody>
+</table>
+</div>
+
+<div class="d-flex align-items-center">
+  <span>Page 1 of 9</span>
+  <ul class="pagination pagination-sm ms-auto mb-0">
+    <li class="page-item disabled"><a class="page-link" href="#">Previous</a></li>
+    <li class="page-item"><a class="page-link" href="#">Next</a></li>
+  </ul>
+</div>
+
+<div class="mock-note mt-4">
+  <b>Not shown here:</b> the detail modal (unchanged, plus "Started by" and, for a task in a run, a
+  "Part of" line linking to the run's first task); the counts-by-period summary (unchanged, counting
+  tasks); and the allocation page panel (survey section 9), which would reuse the run rows for one
+  allocation's requests.
+</div>
+
+<!-- the task queue modal: today's, unchanged apart from the marked line -->
+<div class="modal fade" id="task-queue-modal" tabindex="-1" aria-labelledby="task-queue-label" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="task-queue-label">Task queue <span class="badge text-bg-success">Running</span></h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <p class="mb-2">1 cluster, 4 workers.</p>
+        <p>Broker <span class="badge text-bg-success">Reachable</span>
+          <span class="small text-body-secondary">(broker detail, as today)</span></p>
+        <div class="table-responsive">
+          <table class="table table-sm mb-0">
+            <thead><tr><th>Host</th><th>Cluster</th><th>Status</th><th>Workers</th><th>Up for</th></tr></thead>
+            <tbody>
+              <tr><td>coldfront-p01</td><td>coldfront</td><td><span class="badge text-bg-success">Working</span></td><td>4</td><td>3&nbsp;days, 2&nbsp;hours</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="mock-note mt-3 mb-0">
+          <span class="mock-pin">10</span> <b>Today's modal, unchanged</b>: it still opens from the button,
+          refreshes with the poll and pauses the poll while it's open. An "In flight" count was considered
+          and dropped: the page's In flight section already shows it.
+        </div>
+      </div>
+      <div class="modal-footer justify-content-start">
+        <span class="small text-body-secondary">Checked 2026-12-14 16:02:59</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>
