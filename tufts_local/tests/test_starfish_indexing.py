@@ -77,11 +77,9 @@ def test_a_created_share_queues_indexing(queued, allocation):
     queued.assert_called_once()
     assert queued.call_args.args == (index_new_allocation,)
     assert queued.call_args.kwargs["allocation_id"] == allocation.pk
-    # the name and group it has always had, which the task report's ignore rules match on
-    assert queued.call_args.kwargs["q_options"] == {
-        "task_name": f"add_sf_tags_alloc_activate_{allocation.pk}",
-        "group": "starfish",
-    }
+    # the name it has always had, which the task report's ignore rules match on, and no group, so its
+    # retries go beneath it on the task report
+    assert queued.call_args.kwargs["q_options"] == {"task_name": f"add_sf_tags_alloc_activate_{allocation.pk}"}
 
 
 def test_with_owner_tags_off_a_created_share_queues_nothing(queued, allocation):

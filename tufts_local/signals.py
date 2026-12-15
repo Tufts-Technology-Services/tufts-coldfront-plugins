@@ -77,7 +77,7 @@ def _queue_approver_tags(project_id):
         async_task(
             update_sf_approver_tags,
             project_id,
-            q_options={"task_name": f"sf_approver_tags_{project_id}", "group": "starfish"},
+            q_options={"task_name": f"sf_approver_tags_{project_id}"},
         )
     except Exception:
         logger.exception(f"Could not queue the Starfish Approver tag update for project {project_id}")
