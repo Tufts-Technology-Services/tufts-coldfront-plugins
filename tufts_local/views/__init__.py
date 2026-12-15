@@ -13,8 +13,6 @@ from .reports import (
 from .signed_in_users import signed_in_users
 from .software_versions import software_versions
 from .storage_status_change_view import storage_status_change_review
-from .task_acknowledgement import acknowledge_run, acknowledge_task, acknowledge_tasks_in_bulk, unacknowledge_task
-from .task_report import task_report
 from .update_project_owner_view import UpdateProjectOwnerView
 from .view_as import view_as_exit, view_as_start
 from .views import (
@@ -31,10 +29,6 @@ __all__ = [
     "alert_list",
     "project_history",
     "project_history_search",
-    "acknowledge_run",
-    "acknowledge_task",
-    "acknowledge_tasks_in_bulk",
-    "unacknowledge_task",
     "AdminProjectCreateView",
     "project_update_user_role",
     "project_get_email_notification",
@@ -46,7 +40,6 @@ __all__ = [
     "signed_in_users",
     "storage_allocation_history",
     "storage_status_change_review",
-    "task_report",
     "UpdateProjectOwnerView",
     "view_as_exit",
     "view_as_start",

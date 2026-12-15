@@ -6,12 +6,13 @@ import datetime
 
 import pytest
 from django.utils import timezone
+from django_q.conf import Conf
+from task_monitor.models import IgnoredTask, TaskAcknowledgement
 
 from tufts_local import alerts
 from tufts_local.alerts import get_current_alerts
-from tufts_local.models import IgnoredTask, TaskAcknowledgement
-from tufts_local.task_failures import task_failure_alerts
-from tufts_local.tests.test_task_report import make_task
+from tufts_local.task_alerts import task_failure_alerts, task_queue_alerts
+from tufts_local.tests.task_helpers import make_task
 
 DAY = 24 * 60
 
@@ -184,4 +185,50 @@ def test_registered_as_an_alert_source():
     source = alerts._alert_sources["background tasks"]
 
     assert source.func is task_failure_alerts
+    assert source.audience is alerts.staff
+
+
+@pytest.mark.urls("tufts_local.tests.urls")
+class TestTaskQueueAlerts:
+    def test_no_alert_when_healthy(self, fake_broker):
+        fake_broker.add_cluster()
+
+        assert task_queue_alerts() == []
+
+    def test_no_alert_when_only_degraded(self, fake_broker):
+        """Amber is a cluster mid-restart, which sorts itself out; the alerts list is for red."""
+        fake_broker.add_cluster(status=Conf.STARTING)
+
+        assert task_queue_alerts() == []
+
+    def test_alert_when_no_workers(self, fake_broker):
+        fake_broker.queued = 41
+
+        (alert,) = task_queue_alerts()
+
+        assert alert.severity == "danger"
+        assert alert.title == "Task queue: no workers"
+        assert "41 tasks waiting" in alert.detail
+
+    def test_alert_when_broker_down(self, fake_broker):
+        fake_broker.reachable = False
+
+        (alert,) = task_queue_alerts()
+
+        assert alert.title == "Task queue: broker down"
+        assert "Connection refused" in alert.detail
+
+    def test_alert_links_to_the_task_report(self, fake_broker):
+        """The queue status lives on the report now; the summary page it used to point at is gone."""
+        fake_broker.reachable = False
+
+        (alert,) = task_queue_alerts()
+
+        assert alert.link == "/task-report/"
+
+
+def test_queue_alerts_registered_as_an_alert_source():
+    source = alerts._alert_sources["task queue"]
+
+    assert source.func is task_queue_alerts
     assert source.audience is alerts.staff

@@ -5,14 +5,14 @@
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.template.response import TemplateResponse
 from django.views.decorators.http import require_GET
+from task_monitor.views import may_view_task_pages
 
 from tufts_local.alerts import get_current_alerts
-from tufts_local.views.task_report import _may_view
 
 
 @login_required
 @require_GET
-@user_passes_test(_may_view)
+@user_passes_test(may_view_task_pages)
 def alert_list(request):
     """Every alert the registered sources currently raise for this user, worst first, each with its detail and link."""
     alerts, checked_at = get_current_alerts(request.user)
@@ -26,7 +26,7 @@ def alert_list(request):
 
 @login_required
 @require_GET
-@user_passes_test(_may_view)
+@user_passes_test(may_view_task_pages)
 def alert_indicator(request):
     """
     The alerts reduced to a count, marked in the worst one's colour, for the navbar.

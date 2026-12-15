@@ -1,5 +1,0 @@
-{% comment %}
-Who started a task: the acting user coldfront_utils.task_context puts in its result. A failure's
-result is the traceback, so failed tasks never say.
-{% endcomment %}
-{% if acting_user %}<td>{{ acting_user }}</td>{% elif state == "failed" %}<td class="text-muted" title="Not recorded for failed tasks">&mdash;</td>{% else %}<td class="text-muted">&mdash;</td>{% endif %}

@@ -39,16 +39,13 @@ def fake_broker(monkeypatch):
     retries a refused connection for seconds -- on every render of a page with the queue panel.
     """
     broker = FakeBroker()
-    monkeypatch.setattr("tufts_local.queue_health.get_broker", lambda: broker)
+    monkeypatch.setattr("task_monitor.queue_health.get_broker", lambda: broker)
     return broker
 
 
 @pytest.fixture(autouse=True)
 def no_task_markers(monkeypatch):
-    """No test reads coldfront_utils' in-flight markers from Redis: there's none, and redis-py retries.
-
-    A test that wants markers patches tufts_local.task_runs' or the view's tasks_in_flight instead.
-    """
+    """No test reads coldfront_utils' in-flight markers from Redis: there's none, and redis-py retries."""
     monkeypatch.setattr("coldfront_utils.task_context.markers.broker_connection", lambda: None)
 
 

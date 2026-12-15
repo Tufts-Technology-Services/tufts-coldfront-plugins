@@ -15,6 +15,7 @@ from django.urls import include, path
 
 urlpatterns = [
     path("", include("coldfront.config.urls")),
+    path("", include("task_monitor.urls")),
     path("", include("tufts_local.urls")),
 ]
 
