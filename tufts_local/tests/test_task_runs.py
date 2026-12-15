@@ -16,11 +16,14 @@ from django_q.models import Task
 
 from tufts_local.models import TaskAcknowledgement
 from tufts_local.task_runs import (
+    decode_runs,
     in_flight_runs,
     load_runs,
     markers_without_rows,
     runs_containing,
+    short_duration,
     task_state,
+    tasks_in_runs,
     top_level_tasks,
 )
 
@@ -158,6 +161,27 @@ def test_finding_runs_takes_a_query_per_level(add_task, django_assert_max_num_qu
         list(runs_containing(Task.objects.filter(name="deep")).values_list("run_key", flat=True))
 
 
+def test_every_task_in_the_runs_is_found(add_task):
+    parent = add_task()
+    child = add_task(group=parent.id)
+    grandchild = add_task(group=child.id)
+    chain = hex_id()
+    link = add_task(group=chain)
+    add_task(name="elsewhere")
+
+    found = tasks_in_runs(top_level_tasks().filter(run_key__in=[parent.id, chain]))
+
+    assert set(found.values_list("id", flat=True)) == {parent.id, child.id, grandchild.id, link.id}
+
+
+@pytest.mark.parametrize(
+    ("seconds", "label"),
+    [(0.31, "0.3s"), (12.34, "12.3s"), (59.97, "1m"), (432, "7m 12s"), (1860, "31m"), (7500, "2h 5m")],
+)
+def test_short_durations(seconds, label):
+    assert short_duration(seconds) == label
+
+
 # --- a task's state ---------------------------------------------------------------------------------
 
 
@@ -276,6 +300,17 @@ def test_results_are_decoded_for_the_page(add_task):
     assert row.message == "success:share created"
 
 
+def test_a_run_whose_task_has_gone_is_dropped_when_decoded(add_task):
+    """django-q's save limit can prune a task between deciding on the page and drawing it."""
+    parent = add_task()
+    add_task(group=parent.id)
+    other = add_task()
+    runs = load_runs([parent.id, other.id], decode=False)
+    Task.objects.filter(id=parent.id).delete()
+
+    assert [run.key for run in decode_runs(runs)] == [other.id]
+
+
 # --- queued and running tasks, and waiting retries ----------------------------------------------
 
 
@@ -329,6 +364,35 @@ def test_a_retry_waiting_to_run_goes_beneath_its_first_attempt(add_task):
     assert run.status == "waiting"
 
 
+def test_a_finished_task_beneath_a_running_one_goes_beneath_it(add_task):
+    """A task still running has no row, so the walk down goes through its marker too."""
+    parent = add_task(name="create_share")
+    running = hex_id()
+    add_task(group=running, name="add_sf_tags")
+
+    run = the_run(parent.id, markers=[marker(running, group=parent.id, name="update_quota")])
+
+    assert outline(run) == [(0, "create_share"), (1, "update_quota"), (2, "add_sf_tags")]
+
+
+def test_retries_with_no_next_run_go_last(add_task):
+    first = add_task(name="create_share")
+    soon = {"group": first.id, "func": first.func, "name": "soon", "next_run": timezone.now()}
+    unset = {"group": first.id, "func": first.func, "name": "unset", "next_run": None}
+
+    assert outline(the_run(first.id, waiting=[unset, soon]))[1:] == [(1, "soon"), (1, "unset")]
+
+
+def test_a_run_matches_search_and_plugin_only_in_the_same_task(add_task):
+    """As the filters do for finished tasks."""
+    top = add_task(func="user_management.tasks.sync")
+    add_task(group=top.id, func="storage.tasks.quota")
+    run = the_run(top.id)
+
+    assert not run.matches_search("sync", "storage")
+    assert run.matches_search("quota", "storage")
+
+
 def test_a_row_wins_over_its_marker(add_task):
     task = add_task()
     still_running = hex_id()
@@ -356,6 +420,37 @@ def test_a_marker_queued_inside_a_task_with_a_row_isnt_in_flight_on_its_own(add_
     add_task(group=chain)
 
     assert in_flight_runs([marker(hex_id(), group=parent.id), marker(hex_id(), group=chain)]) == []
+
+
+def test_a_finished_task_beneath_a_nested_running_one_is_in_the_run_in_flight(add_task):
+    top, nested = hex_id(), hex_id()
+    add_task(group=nested, name="add_sf_tags")
+
+    [run] = in_flight_runs([marker(top, name="create_share"), marker(nested, group=top, name="update_quota")])
+
+    assert outline(run) == [(0, "create_share"), (1, "update_quota"), (2, "add_sf_tags")]
+
+
+def test_a_retry_waiting_beneath_a_task_in_a_run_in_flight(add_task):
+    top = hex_id()
+    first = add_task(group=top, name="create_share", result={"message": "scheduled:not mounted yet"})
+    next_run = timezone.now() + datetime.timedelta(minutes=5)
+    retry = {"group": first.id, "func": first.func, "name": "create_share retry", "next_run": next_run}
+
+    [run] = in_flight_runs([marker(top, name="index")], waiting=[retry])
+
+    assert outline(run) == [(0, "index"), (1, "create_share"), (2, "create_share retry")]
+
+
+def test_links_of_a_chain_all_still_in_flight_are_one_run():
+    chain = hex_id()
+
+    [run] = in_flight_runs(
+        [marker(hex_id(), group=chain, name="batch_1"), marker(hex_id(), group=chain, name="batch_2")]
+    )
+
+    assert (run.key, run.headless) == (chain, True)
+    assert outline(run) == [(0, "batch_1"), (0, "batch_2")]
 
 
 def test_in_flight_runs_come_oldest_first():
