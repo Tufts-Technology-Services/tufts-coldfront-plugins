@@ -4,6 +4,7 @@
 
 import logging
 
+from coldfront_utils.task_context import markers as task_markers
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.http import HttpResponseBadRequest
@@ -19,6 +20,7 @@ from django_q.models import Task
 from tufts_local.alerts import forget_current_alerts
 from tufts_local.models import TaskAcknowledgement
 from tufts_local.task_failures import failures_between
+from tufts_local.task_runs import load_runs, markers_without_rows
 from tufts_local.views.task_report import _may_view
 
 logger = logging.getLogger(__name__)
@@ -42,7 +44,7 @@ def _ack_response(request, task):
     if request.htmx:
         return TemplateResponse(request, "tufts_local/_task_ack_cell.html", {"task": task, "return_to": return_to})
 
-    query = request.POST.get(RETURN_TO_PARAM, "").lstrip("?")
+    query = return_to.lstrip("?")
     report = reverse("task-report")
     return redirect(f"{report}?{query}" if query else report)
 
@@ -111,16 +113,13 @@ def _window_bound(request, name):
 @user_passes_test(_may_view)
 def acknowledge_tasks_in_bulk(request):
     """
-    Acknowledge every unacknowledged failure in a window, optionally narrowed like the report.
+    Acknowledge every unacknowledged failure in a window.
 
     The window is in the query string, because it says which failures: `since` (inclusive) and
     `before` (exclusive). `before` is required, so a click acknowledges what its page or alert
-    showed and never a failure that arrived afterwards. `name` narrows it the way the task
-    report's name filter does. The form body carries an optional `reason` and a `next` path to
-    go back to.
-
-    bulk_create with ignore_conflicts, for the same reason acknowledge_task uses get_or_create:
-    a double click, or two people at once, leave one acknowledgement per task and no error.
+    showed and never a failure that arrived afterwards. Behind an alert's Acknowledge button and
+    the task report's "Acknowledge all". The form body carries an optional `reason` and a `next`
+    path to go back to.
     """
     try:
         since = _window_bound(request, "since")
@@ -130,11 +129,20 @@ def acknowledge_tasks_in_bulk(request):
     if before is None:
         return HttpResponseBadRequest("before is required")
 
-    failures = failures_between(since=since, before=before)
-    name = request.GET.get("name", "")
-    if name:
-        failures = failures.filter(name__icontains=name)
+    # it acknowledges whole windows: a stale page asking for less acknowledges nothing, rather
+    # than everything in the window
+    unknown = set(request.GET) - {"since", "before"}
+    if unknown:
+        return HttpResponseBadRequest(f"unknown parameters: {', '.join(sorted(unknown))}")
+    return _acknowledge_failures(request, failures_between(since=since, before=before))
 
+
+def _acknowledge_failures(request, failures):
+    """Acknowledge these failures, with the reason the form gave, and go back to its `next`.
+
+    bulk_create with ignore_conflicts, for the same reason acknowledge_task uses get_or_create:
+    a double click, or two people at once, leave one acknowledgement per task and no error.
+    """
     reason = request.POST.get("reason", "").strip()[: TaskAcknowledgement._meta.get_field("reason").max_length]
     # ids only: a backlog of failures would otherwise load every pickled argument and result
     task_ids = list(failures.values_list("id", flat=True))
@@ -158,3 +166,29 @@ def acknowledge_tasks_in_bulk(request):
     ):
         next_path = reverse("task-report")
     return redirect(next_path)
+
+
+@login_required
+@require_POST
+@user_passes_test(_may_view)
+def acknowledge_run(request, run_key):
+    """
+    Acknowledge the failures in one run of the task report: a run's Ack button.
+
+    The run is worked out again here, with what's in flight now, so the button reaches every
+    failure the row counted however many there are: posting their ids would run into Django's
+    limit on fields in a form. `before`, in the query string as for the bulk acknowledgement, is
+    when the row was drawn, so nothing that failed since is acknowledged. Those an ignore rule
+    covers are included, as the row counts them, or it would never clear.
+    """
+    try:
+        before = _window_bound(request, "before")
+    except ValueError as e:
+        return HttpResponseBadRequest(str(e))
+    if before is None:
+        return HttpResponseBadRequest("before is required")
+
+    markers = markers_without_rows(task_markers.tasks_in_flight())
+    task_ids = [row.task.id for run in load_runs([run_key], markers, decode=False) for row in run.rows if row.task]
+    failures = Task.objects.filter(id__in=task_ids, success=False, acknowledgement__isnull=True, stopped__lt=before)
+    return _acknowledge_failures(request, failures)

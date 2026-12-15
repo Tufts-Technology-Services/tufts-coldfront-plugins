@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import datetime
+import uuid
 from unittest.mock import MagicMock
+from urllib.parse import urlencode
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -17,7 +19,7 @@ from django.utils import timezone
 from django_htmx.middleware import HtmxDetails
 from django_q.models import Task
 
-from tufts_local.models import TaskAcknowledgement
+from tufts_local.models import IgnoredTask, TaskAcknowledgement
 from tufts_local.views import acknowledge_task, unacknowledge_task
 
 TASK_ID = "a" * 32
@@ -260,7 +262,7 @@ class TestModel:
 @pytest.mark.django_db
 @pytest.mark.urls("tufts_local.tests.urls")
 class TestBulkAcknowledgement:
-    """The endpoint behind an alert's Acknowledge button and the report's "Acknowledge all shown"."""
+    """The endpoint behind an alert's Acknowledge button and the report's "Acknowledge all"."""
 
     URL = "/task-acknowledge-bulk/"
 
@@ -285,13 +287,16 @@ class TestBulkAcknowledgement:
 
         assert set(TaskAcknowledgement.objects.values_list("task_id", flat=True)) == {"a" * 32, "c" * 32}
 
-    def test_narrows_by_name_like_the_report(self, staff_client):
-        make_task("a" * 32, name="index_new_allocation")
-        make_task("b" * 32, name="refresh_ncq_eligibility")
+    @pytest.mark.parametrize("narrowing", ["name=ncq", "search=ncq&state=failed"])
+    def test_refuses_narrowing_it_cant_do(self, staff_client, narrowing):
+        """It acknowledges whole windows. A stale page asking for less acknowledges nothing, rather
+        than everything in the window."""
+        make_task("a" * 32)
 
-        staff_client.post(f"{self.URL}?{self.window(before=datetime.timedelta(0))}&name=index")
+        response = staff_client.post(f"{self.URL}?{self.window(before=datetime.timedelta(0))}&{narrowing}")
 
-        assert list(TaskAcknowledgement.objects.values_list("task_id", flat=True)) == ["a" * 32]
+        assert response.status_code == 400
+        assert not TaskAcknowledgement.objects.exists()
 
     def test_records_who_and_why(self, staff_client):
         make_task("a" * 32)
@@ -350,4 +355,136 @@ class TestBulkAcknowledgement:
         response = client.post(f"{self.URL}?{self.window(before=datetime.timedelta(0))}")
 
         assert response.status_code == 302
+        assert not TaskAcknowledgement.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.urls("tufts_local.tests.urls")
+class TestRunAcknowledgement:
+    """
+    A run's Ack: the failures in the run, worked out again on the server, up to when its page was
+    drawn, so it acknowledges what it said and not what failed since.
+    """
+
+    @pytest.fixture
+    def staff_client(self, client):
+        client.force_login(make_real_user(is_superuser=False, is_staff=True))
+        return client
+
+    @pytest.fixture
+    def in_flight(self, monkeypatch):
+        markers = []
+        monkeypatch.setattr("coldfront_utils.task_context.markers.tasks_in_flight", lambda: list(markers))
+        return markers
+
+    @staticmethod
+    def acknowledged():
+        return set(TaskAcknowledgement.objects.values_list("task_id", flat=True))
+
+    @staticmethod
+    def url(run_key, before=None):
+        before = before or timezone.now() + datetime.timedelta(seconds=1)
+        return f"/task-acknowledge-run/{run_key}/?{urlencode({'before': before.isoformat()})}"
+
+    def test_acknowledges_the_failures_in_the_run(self, staff_client, add_task):
+        top = add_task(success=False, minutes_ago=5)
+        child = add_task(group=top.id, minutes_ago=4)
+        grandchild = add_task(group=child.id, success=False, minutes_ago=3)
+        other = add_task(success=False, minutes_ago=2)
+
+        staff_client.post(self.url(top.id))
+
+        assert self.acknowledged() == {top.id, grandchild.id}
+        assert other.id not in self.acknowledged()
+
+    def test_acknowledges_the_links_of_a_chain(self, staff_client, add_task):
+        chain = uuid.uuid4().hex
+        first = add_task(group=chain, success=False, minutes_ago=3)
+        second = add_task(group=chain, success=False, minutes_ago=2)
+
+        staff_client.post(self.url(chain))
+
+        assert self.acknowledged() == {first.id, second.id}
+
+    def test_not_a_failure_since_the_page_was_drawn(self, staff_client, add_task):
+        top = add_task(success=False, minutes_ago=5)
+        later = add_task(group=top.id, success=False, minutes_ago=0)
+
+        staff_client.post(self.url(top.id, before=timezone.now() - datetime.timedelta(minutes=1)))
+
+        assert self.acknowledged() == {top.id}
+        assert later.id not in self.acknowledged()
+
+    def test_a_failure_beneath_a_task_still_running(self, staff_client, add_task, in_flight):
+        """The report puts it in the run above the running task, so its Ack must reach it too."""
+        top = add_task(minutes_ago=5)
+        running = uuid.uuid4().hex
+        in_flight.append({"id": running, "group": top.id, "name": "update_quota", "func": "f", "queued": None})
+        beneath = add_task(group=running, success=False, minutes_ago=1)
+
+        staff_client.post(self.url(top.id))
+
+        assert self.acknowledged() == {beneath.id}
+
+    def test_however_many_failures_the_run_holds(self, staff_client, add_task):
+        """More than Django's 1000-field limit on a POST: the ids aren't posted."""
+        chain = uuid.uuid4().hex
+        Task.objects.bulk_create(
+            [
+                Task(
+                    id=uuid.uuid4().hex,
+                    name=f"link {index}",
+                    func="f",
+                    group=chain,
+                    started=timezone.now() - datetime.timedelta(minutes=5),
+                    stopped=timezone.now() - datetime.timedelta(minutes=4),
+                    success=False,
+                )
+                for index in range(1100)
+            ]
+        )
+
+        staff_client.post(self.url(chain))
+
+        assert len(self.acknowledged()) == 1100
+
+    def test_only_unacknowledged_failures(self, staff_client, add_task):
+        top = add_task(minutes_ago=5)
+        earlier = add_task(group=top.id, success=False, minutes_ago=4)
+        TaskAcknowledgement.objects.create(task=earlier, reason="earlier")
+
+        staff_client.post(self.url(top.id), {"reason": "again"})
+
+        assert list(TaskAcknowledgement.objects.values_list("reason", flat=True)) == ["earlier"]
+
+    def test_including_one_an_ignore_rule_covers(self, staff_client, add_task):
+        """The run's Ack counts every failure in it, so it acknowledges every one, or it would never clear."""
+        noisy = add_task(name="starfish_poll_17", success=False, minutes_ago=4)
+        IgnoredTask.objects.create(field=IgnoredTask.NAME, pattern="starfish_poll")
+
+        staff_client.post(self.url(noisy.id))
+
+        assert self.acknowledged() == {noisy.id}
+
+    @pytest.mark.parametrize("query", ["", "?before=yesterday", "?before=2026-12-14T10:00:00"])
+    def test_before_is_required(self, staff_client, add_task, query):
+        top = add_task(success=False, minutes_ago=1)
+
+        assert staff_client.post(f"/task-acknowledge-run/{top.id}/{query}").status_code == 400
+        assert not TaskAcknowledgement.objects.exists()
+
+    def test_records_who_and_why_and_goes_back(self, staff_client, add_task):
+        top = add_task(success=False, minutes_ago=1)
+
+        response = staff_client.post(self.url(top.id), {"reason": " seen ", "next": "/task-report/?started=7d"})
+
+        acknowledgement = TaskAcknowledgement.objects.get()
+        assert (acknowledgement.acknowledged_by.username, acknowledgement.reason) == ("rdms_admin", "seen")
+        assert response.url == "/task-report/?started=7d"
+
+    def test_ordinary_users_may_not(self, client, add_task):
+        client.force_login(make_real_user(username="someone", is_superuser=False))
+        top = add_task(success=False, minutes_ago=1)
+
+        assert client.post(self.url(top.id)).status_code == 302
         assert not TaskAcknowledgement.objects.exists()

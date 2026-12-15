@@ -109,7 +109,7 @@ def results():
 
 
 def task_report_link():
-    return f"{reverse('task-report')}?{urlencode({'name': TASK_FUNC.rsplit('.', 1)[-1]})}"
+    return f"{reverse('task-report')}?{urlencode({'search': TASK_FUNC.rsplit('.', 1)[-1], 'started': 'any'})}"
 
 
 def disabled_pi_alerts(disabled_pis):

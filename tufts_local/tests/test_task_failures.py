@@ -36,7 +36,7 @@ class TestTaskFailureAlerts:
 
         assert alert.severity == "danger"
         assert alert.title == "Background tasks: 2 failed in the last 24 hours"
-        assert alert.link == "/task-report/"
+        assert alert.link == "/task-report/?started=any&state=unacknowledged"
 
     @pytest.mark.parametrize("minutes_ago", (25 * 60, 3 * DAY), ids=("yesterday", "days_ago"))
     def test_an_earlier_failure_is_a_warning(self, minutes_ago):

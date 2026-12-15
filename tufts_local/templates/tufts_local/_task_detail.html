@@ -1,22 +1,30 @@
 {% comment %}
-Everything about one completed task, for the detail modal. Each row of the Completed table
+Everything about one completed task, for the detail modal. Each task row of the report
 carries this inside a <template>, which the modal's show.bs.modal listener (task_report.html)
 clones into the modal body. Django escapes every value here as it renders, so the clone is
 safe in a way that innerHTML on the raw values would not be: args, kwargs and result are
 whatever a task was given or returned.
+
+Include it with started_by (who queued the task, if known) and, for a task inside a run,
+part_of: the run's first row, or chain: the chain (a headless run) it is in.
 {% endcomment %}
 <dl class="row mb-0">
   <dt class="col-sm-3">Status</dt>
-  <dd class="col-sm-9">
-    {% if task.success %}
-    <span class="badge bg-success">Success</span>
-    {% else %}
-    <span class="badge bg-danger">Failed</span>
-    {% endif %}
-  </dd>
+  <dd class="col-sm-9">{% include "tufts_local/_task_state_badge.html" with state=task.state %}</dd>
 
   <dt class="col-sm-3">Name</dt>
   <dd class="col-sm-9">{{ task.name|default:"—" }}</dd>
+
+  <dt class="col-sm-3">Started by</dt>
+  <dd class="col-sm-9">{% if started_by %}{{ started_by }}{% elif task.success %}Not recorded{% else %}Not recorded for failed tasks{% endif %}</dd>
+
+  {% if chain %}
+  <dt class="col-sm-3">Part of</dt>
+  <dd class="col-sm-9 text-break">A chain: {% include "tufts_local/_task_chain_funcs.html" %}</dd>
+  {% elif part_of %}
+  <dt class="col-sm-3">Part of</dt>
+  <dd class="col-sm-9 text-break">{{ part_of.name|default:part_of.func }}{% if part_of.name %} <span class="text-muted">({{ part_of.func }})</span>{% endif %}</dd>
+  {% endif %}
 
   <dt class="col-sm-3">ID</dt>
   <dd class="col-sm-9"><code>{{ task.id }}</code></dd>
