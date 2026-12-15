@@ -237,17 +237,142 @@ The command takes `--dry-run`, reporting what it would delete. Whole runs go tog
 so nothing is orphaned. `save_limit` stays 0. The existing `dump_tasks` command can archive rows first,
 if wanted.
 
+Built 2026-12-15, branch `task-cleanup-by-age`, in `tufts_local/task_cleanup.py`:
+
+- `prune_task_runs(dry_run=False)` is the task for the Schedule; its result counts the runs and tasks
+  deleted and the old runs kept for failures (counts only: task names can hold usernames). The
+  `prune_task_runs` management command runs it by hand, with `--dry-run`.
+- Runs are found in Python from every row's id, group and stopped time, grouped as `task_runs` groups
+  them (top = first task up with no parent row; key = its group if headless, else its id). Tasks in a
+  loop of groups belong to no run and are kept. Deletes go 500 ids at a time; acknowledgements go with
+  their tasks (CASCADE).
+- "Unacknowledged failure" is `task_failures.unacknowledged_failures()`, the alerts' rule: a failure an
+  ignore rule covers doesn't keep its run.
+- `TASK_RETENTION_DAYS` is checked at deploy too: system check `tufts_local.E005`, which calls the same
+  function, so the two can't disagree.
+- Not handled: a retry Schedule still waiting beneath a run whose newest task is older than the age. A
+  retry waits minutes or hours, not 90 days.
+- **Not merged into tufts_local** (decided 2026-12-15): the branch was never pushed, and it moves with
+  the rest of the task pages to their own plugin in phase 5. There, `TASK_RETENTION_DAYS`'s check
+  becomes the plugin's, and the Schedule's func is the plugin's.
+
+Schedule on each host, once phase 5 is deployed (Django admin, Django Q, Scheduled tasks, or in
+`coldfront shell`): func `task_monitor.cleanup.prune_task_runs`, schedule type Daily, at a quiet hour
+away from the 06:00 UTC nightly sync. Run `coldfront prune_task_runs --dry-run` first to see what the
+first run deletes.
+
+### Phase 5: the task pages in their own plugin
+
+Decided 2026-12-15. The task report, its data and its cleanup leave tufts_local for a plugin of their
+own: **`coldfront-task-monitor`, package `task_monitor`** (repo created 2026-12-15:
+`Tufts-Technology-Services/coldfront-task-monitor`). It's named for more than the report, since the action records (later plan below)
+go in it too.
+
+**Why its own plugin, not coldfront_utils or tufts_local.**
+
+- coldfront_utils is a library every plugin depends on. Pages, models and URLs in it would tie each
+  report fix to a coldfront_utils release and the fork's `override-dependencies` tag.
+- Nothing in the task pages is Tufts-specific, and as a plugin of its own another ColdFront site could
+  install it.
+- Dependencies run one way: tufts_local → task_monitor → coldfront_utils.
+
+**Where the line goes.**
+
+| Stays in coldfront_utils (`task_context`) | Moves to task_monitor |
+|---|---|
+| Group stamping, `current_task_id()`, `@reschedulable`'s retry groups | `task_runs`, `task_results` |
+| Queued and running markers, `tasks_in_flight()` | The report and acknowledgement views, the `_task_*.html` templates and `task_report.html`, `TaskFilterForm` |
+| Acting user, `acting_as()`, the middleware | `IgnoredTask`, `TaskAcknowledgement` and their admin |
+| The `save_limit` and broker checks (W001, W002) | `queue_health`, the failure rules of `task_failures`, `dump_tasks`, phase 4's `prune_task_runs` |
+| | Settings `TASK_RECENT_WINDOW_HOURS`, `TASK_FAILURE_ALERT_DAYS`, `TASK_RETENTION_DAYS`, with their checks (tufts_local E001, E002 and the unmerged E005 become `task_monitor.E001` to `E003`) |
+
+The left column is what every plugin's tasks need when they're queued; the right is what people look at.
+None of the three settings is set in coldfront-ansible (checked 2026-12-15), so renaming the checks
+changes no host configuration.
+
+**What stays in tufts_local, and how it connects.**
+
+- **The alerts system** (`alerts.py`, the alert indicator and list). It stays for now: it's generic and
+  could move later, but its other sources (allocation reviews, billing, disabled accounts) are Tufts'.
+  - task_monitor provides plain functions: the failure counts the "background tasks" alert uses, and
+    queue health. tufts_local keeps two small alert sources that call them.
+  - The acknowledgement views now call `forget_current_alerts()` so the indicator updates at once.
+    Instead, task_monitor sends `task_monitor.signals.acknowledgements_changed` when acknowledgements
+    are added or removed, and tufts_local's receiver calls `forget_current_alerts()`. As built
+    (2026-12-15), the signal is task_monitor's own, not in `coldfront_utils.signals`: tufts_local is
+    Tufts' integration layer, which already imports other plugins (storage, billing) and imports
+    task_monitor's failure functions for its alert sources anyway, so no coldfront-utils release is
+    needed.
+- **Links into the report.** `disabled_account_alerts` links to `reverse("task-report")` with
+  `search=` and `started=any`; branding's navbar reverses `task-report` and `alert-indicator`. Keep
+  the URL names, the `plugins/` prefix and the query parameters, and neither changes.
+- **`HtmxLoginRefreshMiddleware`** stays in tufts_local. The report's polling relies on it when a
+  session expires, but doesn't import it; the plugin's README should recommend it, or it moves too.
+- **Permissions.** The pages are for superusers and staff, the same as today. As built, the check is
+  public, `task_monitor.views.may_view_task_pages`, so tufts_local's alert views can share it.
+
+**Moving the two models.** p01 has rows in both: ignore rules and acknowledgements. Copy them, rather
+than move the tables in place:
+
+1. task_monitor `0001_initial` creates its own tables, as on any site.
+2. task_monitor `0002` copies the rows from `tufts_local_ignoredtask` and
+   `tufts_local_taskacknowledgement` **if those tables exist** (checked by introspection, so a site
+   without tufts_local migrates cleanly). New primary keys: nothing refers to the old ones (the
+   unacknowledge URL takes the task id), so the database sequences need no resetting.
+   `TaskAcknowledgement` keeps `related_name="acknowledgement"` on `Task`, which the run queries use.
+3. tufts_local `0003` deletes both models, and depends on task_monitor `0002`, so the copy always comes
+   first in one `migrate`.
+
+Rejected: moving in place with `SeparateDatabaseAndState`. It keeps tables named `tufts_local_*`, and a
+site without tufts_local would need conditional table creation. The copy is plain and the data is
+small. Before deploying, check whether any user or group holds the `tufts_local` permissions on the two
+models (a read-only script in `coldfront-ansible/shell-scripts/`); the copies get `task_monitor`
+permissions. Test the whole migration on cf-s01sim, which has production's data.
+
+**The new repo.** The user creates it on GitHub (Claude can't); then the usual plugin set-up:
+hatchling, uv with a committed `uv.lock`, `task_monitor/tests/` with in-memory SQLite and MD5 hashing,
+the shared ruff block, CI on 3.12 and 3.13, pre-commit. `requires-python >=3.10`, matching ColdFront.
+Depends on `coldfront` and `coldfront-utils` (by tag).
+
+**The move itself.** Test-first, as everywhere: the tests move with the code (adjusted to the new package
+and URLs) and pass in the new repo before anything is removed from tufts_local. The phase 4 branch
+(`task-cleanup-by-age`, unpushed) moves with the rest; its doc changes to `alert-queue-info.md` go to
+the plugin's README instead. In tufts_local, one PR removes the moved code and adds the alert sources,
+the signal receiver and migration `0003`, with task_monitor as a dependency.
+
+As built (2026-12-15), coldfront-task-monitor branch `move-task-pages`, unpushed: modules lose their
+`task_` prefix (`runs`, `results`, `failures`, `cleanup`, `queue_health`, `views/report.py`,
+`views/acknowledgement.py`); templates keep their names under `task_monitor/`. `test_failures.py` and
+the queue-alert tests stay in tufts_local, as the alert sources' tests. The copy migration also keeps
+each row's original `created` / `acknowledged_at` (both `auto_now_add`), drops acknowledgements whose
+task is gone, and nulls an acknowledger who no longer exists. 372 tests pass.
+
+**Deploy wiring.**
+
+- The fork: task_monitor in the `tufts` extra, relock.
+- coldfront-ansible `group_vars/tufts/main.yml`: `{app: task_monitor, urls: plugins/}` in
+  `coldfront_plugin_apps`, before `tufts_local` (several apps under `plugins/` is fine:
+  `local_urls.py.j2` includes each). Deploy it with the fork's relock, since tufts_local's migration
+  `0003` needs task_monitor installed.
+- Then add phase 4's Schedule (above).
+
 ### Later, separate plans
 
-- **The allocation page panel** (survey section 9): storage's dispatch step becomes a task, named with
-  its allocation; the panel finds each request's first task and shows its run, live from the markers.
-  Needs phases 1 and 2. Part of the storage history modal work.
+- **Action records and admin visibility**: see [Later plan: action records](#later-plan-action-records)
+  below. It replaces two earlier items: the allocation page panel (survey section 9) and filtering by
+  user (survey section 11).
 - **Nightly sync under its kickoff**: `async_chain(..., group=current_task_id())`, once phase 1 is out.
-- **Filtering by user**: a small table in `task_context` written by `post_execute` (survey section 11),
-  if showing the user proves not enough.
 - **A backlog warning** (idea, not decided): a queue-health rule that turns the task queue button amber
   when the oldest queued marker is more than a few minutes old, so a stuck or slow queue shows on both
   the report and the task summary page without opening the modal.
+- **A run's summary on its parent row** (idea, not decided; asked 2026-12-15): when a run ends in a
+  task that sums it up, show that task's message on the run's own row, not only on its last child. The
+  nightly Grouper sync is the case in point: its full summary ("Added N and brought back N ...") comes
+  from the last task in the run, `summarise_project_user_sync`, so today you expand the run and open that
+  task's detail modal to read it. Open points: how the report knows which task is the summary (a marker
+  in the result, such as a `run_summary` key, or a list of summary task names in settings), and whether
+  the parent row shows the summary in place of its own message or beside it. Pairs with "Nightly sync
+  under its kickoff" above, which gives the run a real parent row.
 
 ## Deploy order
 
@@ -256,10 +381,157 @@ if wanted.
    --upgrade-package coldfront-utils`), deploy s01, then p01.
 3. tufts_local report; relock, deploy.
 4. Phase 3 plugin changes, each with its `IgnoredTask` check; relock, deploy.
-5. Phase 4 command; add its Schedule on each host.
+5. Phase 5, which carries phase 4: task_monitor released; tufts_local's removal PR merged; the fork's
+   `tufts` extra gains task_monitor and is relocked (`uv lock --upgrade-package coldfront-task-monitor
+   --upgrade-package tufts-coldfront-plugins`); the ansible `coldfront_plugin_apps` entry deployed with
+   it, s01 then p01. Then add the cleanup Schedule on each host (see phase 4).
 
-No ansible changes are needed for any phase.
+Phases 0 to 4 need no ansible changes; phase 5 adds one entry to `coldfront_plugin_apps`.
 
 ## Open questions
 
 None left at the planning stage (2026-12-14). Settled while building: the margin on a marker's expiry (60 seconds).
+
+## Later plan: action records
+
+Status: shaped 2026-12-15, not decided in detail, nothing built. Needs phase 5 (it lives in
+task_monitor). Its own branches and PRs, test-first.
+
+### The goal
+
+Admins need to see the background work their actions start: assurance that something is happening, and
+a clear, specific signal when something fails. Seeing other background work (scheduled runs, other
+people's actions) matters too, but less.
+
+Where to show it can't depend on the page the admin lands on, because that varies with where they
+clicked Approve (checked 2026-12-15 in the fork's `allocation/views.py`):
+
+| Approved from | Lands on |
+|---|---|
+| Allocation requests list (`auto-approve`) | the requests list |
+| Allocation page (`approve`) | the allocation page |
+| Change requests list, or a change request's page | the change request's page |
+
+No plugin changes these: storage replaces only `AllocationAttributeEditView`, billing only
+`AllocationChangeView`.
+
+### The action record (task_monitor)
+
+A table in task_monitor (decided 2026-12-15: first coldfront_utils over tufts_local, then the task
+pages' own plugin once phase 5 was decided). Kept with `prune_task_runs`, so whatever prunes tasks
+also records their outcomes.
+
+One row per **top-level task queued by a person**, written by task_monitor's own `pre_enqueue` receiver
+in the process that queues it, reading the acting user from `coldfront_utils.task_context`. Tasks queued inside it and its retries are already tied to it by the group tree, so they get no
+rows. An action that queues three tasks gets three rows that share an action id.
+
+It must serve as an **audit trail**: years later, with the task rows pruned and the user, allocation or
+project perhaps deleted or renamed, a row alone must say who did what, to what, from where, when, what
+background work it started, and how that work ended.
+
+**What a row records.** Every "who" and "what" is copied into the row as text when it's written, not
+looked up later:
+
+- **When**: the time the task was queued.
+- **Who**:
+  - the acting username, from `get_acting_username()`, plus a nullable link to the user
+    (`SET_NULL`) for convenience;
+  - the impersonated username, from `get_impersonated_username()`. With django-su, the acting user is
+    the administrator and the impersonated user is the account they're signed in as, so the row says
+    both.
+- **From where**:
+  - for a request: method, path, URL name and URL arguments (e.g. `allocation-detail`, `pk=1234`);
+  - the POST fields named in an allowlist in settings, e.g. `action`, which is what tells approve from
+    deny. Never the whole POST, which can hold secrets and personal data. A field not in the list is
+    left out (fail closed). The list can be extended;
+  - for a command or shell script: its name, and that it ran under `acting_as()`.
+- **On what**: the object the action was about, as app label, model and pk, plus a readable label (e.g.
+  `proj-x / Tier 2 storage`), copied when the row is written. It is resolved from the URL name through a
+  mapping in settings (`allocation-change-detail` → the change request's allocation, and so on). An
+  unmapped URL records no object; its path is still there.
+- **What it started**: task id, name, function, and the arguments, as JSON, without reserved keywords
+  (`_acting_user`, `_first_attempt`, `retries`, `wait`). By convention, tasks take pks and literals, so
+  they fit in JSON. Anything that doesn't is stored as its `repr`.
+- **How it ended**, filled in once, later (see "Outcomes and pruning" below): the final state; the task
+  count; for each failed task, its name and the first line of its error; when the run finished; and how
+  the outcome was recorded.
+
+**Keeping the record intact.**
+
+- **Append-only.** Rows are created only by `pre_enqueue`. The only later write fills the outcome, and
+  only once: `save()` refuses any other change. The Django admin is read-only for everyone, with no
+  add, change or delete.
+- **Nothing outside the table can delete its rows.** Tasks are linked by their id string, not a foreign
+  key, the user by `SET_NULL`, the object by type, pk and label. Deleting a task, user or allocation
+  never cascades into the record.
+- **Not pruned with tasks.** If the table ever needs a limit, it gets its own retention setting, separate
+  from `TASK_RETENTION_DAYS`, defaulting to keeping everything. Expected volume is a few rows per admin
+  action, tens a day.
+- **A gap is visible, never silent.** If the tasks of a run whose record has no outcome yet are deleted
+  some other way (the Django admin, `dump_tasks`, a `save_limit` other than 0), a `pre_delete`
+  receiver on `Task` records the outcome as "unknown: tasks deleted <date> before the outcome was
+  recorded". A gap then shows in the trail instead of disappearing.
+- **A failed write is loud.** As in phase 1, a receiver error must not stop the task, so a failed write
+  logs at ERROR with the task id, function and acting user. Open: whether that's enough, or whether a
+  failed write should also raise an alert.
+- **Transactions.** The row is written on the request's database connection. ColdFront doesn't set
+  `ATOMIC_REQUESTS`, and the approve views don't use `transaction.atomic` (checked 2026-12-15), so
+  today nothing rolls a row back. But a task queued inside an atomic block that rolls back still runs
+  from Redis, while its row would be lost. Test this case. If it matters, write the row on a separate
+  connection or after the block.
+
+**What's in scope, so nobody mistakes it for a full audit log.**
+
+- **Recorded:** background work started by a person, meaning tasks queued from a non-GET request or
+  inside `acting_as()`.
+- **Not recorded:**
+  - a GET request that queues something. This keeps page-view lookups like account_signup's
+    `get_user_context` out;
+  - scheduled runs with nobody acting;
+  - changes made without a task. simple_history already records those.
+- Together, simple_history (what changed) and action records (what was attempted, and whether it
+  worked) cover both. A failed share creation changes nothing, so it leaves no history row; the action
+  record is the only trace of it.
+
+### Outcomes and pruning
+
+- **When the outcome is recorded.** Copy it when the run's tasks are pruned, not when the run finishes.
+  Telling "finished" from the worker is hard (waiting retries, children still queued), while pruning
+  already has the whole run in hand. `prune_task_runs` (phase 4, in task_monitor from phase 5)
+  records the outcomes of the runs it's about to delete, then deletes them. The `pre_delete` receiver
+  above catches any other way tasks get deleted.
+- **What the record shows.** While the task rows exist, a record shows the live run from `task_runs`,
+  down to each task. After pruning, it shows the stored outcome, e.g. "Failed: create share (TrueNAS
+  returned 422) · 2026-09-14 · details removed after 90 days".
+
+### Display (task_monitor)
+
+1. **Confirmation where the admin lands.** A middleware adds a message after any request that queued
+   recorded work, e.g. "Started 3 background tasks: create share, set quota, file ticket. [Watch]". No
+   code is needed in each view, so all three approve paths behave the same, and the `auto-approve`
+   redirect needn't change. The middleware must sit after `MessageMiddleware` in `MIDDLEWARE`, so its
+   message is stored.
+2. **"My background work" in the navbar, for admins, on every page:**
+   - a spinner while any of your runs is going, a tick when they're all done, and red when something
+     failed, until the failure is acknowledged (`TaskAcknowledgement`);
+   - it opens a list of your recent records. Each shows its origin ("Approve, allocation 1234"), its
+     tasks and states, and for a failure, the failed task and the first line of its error, with links
+     to the detail modal and the run on the report;
+   - it polls with htmx only while something of yours is in flight.
+3. **A panel on the object's page:** the allocation page and the change request page list the records
+   about them. This is the lasting record, and it ties in with the storage history modal.
+4. **Everything else, as a secondary signal:** a quieter count or amber dot on the same navbar item for
+   other people's or scheduled work that failed or is backed up (the backlog warning above), linking to
+   the task report.
+
+### Open points
+
+- **Task names people can read**, e.g. "Create share for proj-x" rather than the function's name. Once
+  the task rows are pruned, the name in the record is all that's left, so this needs a convention
+  across the plugins.
+- **Who sees what:** admins only for now (as decided for the storage history modal), or requesters see
+  their own records?
+- **The URL → object mapping and the POST field allowlist:** their first entries, and whether they're
+  settings or code with settings to extend them.
+- **Alerts:** whether a failed record write also raises an alert.
+- **Mockups** of the navbar item, its list and the panel, before placing any UI.
