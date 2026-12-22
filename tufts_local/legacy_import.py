@@ -157,7 +157,7 @@ def grouper_group_members(group: str) -> list[str] | None:
     client = get_grouper_client()
     if not client.group_exists(group):
         return None
-    members = sorted(username.lower() for username in client.get_group_members(group).values())
+    members = sorted(username.lower() for username in client.get_group_members(group))
     remember_group_members(group, members)
     return members
 
@@ -393,28 +393,27 @@ def add_to_grouper_group(group: str, usernames: list[str]) -> list[str]:
     """Add the users to the Grouper group, and update its cached members with those added. Returns what
     went wrong, if anything.
 
-    They're added in one request. If it fails as a whole, each is tried again on their own: one subject
-    Grouper can't find fails the whole request, with HTTP 500, though Grouper adds the others, and only
-    one at a time says who it was. Adding someone already in the group counts as success.
+    They're added in one request, whose answer says whom Grouper can't find; the others are added. If it
+    fails as a whole, each is tried again on their own, to find out who it failed for. Adding someone
+    already in the group counts as success.
     """
     if not usernames:
         return []
     client = get_grouper_client()
-    errors = {}
+    outcomes, errors = [], {}
     try:
-        outcomes = client.add_members_to_group(group, usernames)
+        outcomes.append(client.add_members_to_group(group, usernames))
     except Exception as e:
         if len(usernames) == 1:
-            outcomes, errors = {}, {usernames[0]: e}
+            errors[usernames[0]] = e
         else:
-            outcomes = {}
             for username in usernames:
                 try:
-                    outcomes.update(client.add_members_to_group(group, [username]))
+                    outcomes.append(client.add_members_to_group(group, [username]))
                 except Exception as e:
                     errors[username] = e
-    succeeded = {username.lower() for username, success in outcomes.items() if success}
-    added = [username for username in usernames if username in succeeded]
+    added = [username for outcome in outcomes for username in outcome["in_group"]]
+    not_found = [username for outcome in outcomes for username in outcome["not_found"]]
     members = grouper_group_members(group) or []
     remember_group_members(group, sorted(set(members) | set(added)))
 
@@ -424,9 +423,8 @@ def add_to_grouper_group(group: str, usernames: list[str]) -> list[str]:
         by_error.setdefault(repr(error), []).append(username)
     for error, failed in by_error.items():
         problems.append(f"couldn't add {', '.join(failed)} to Grouper group {group!r}: {error}")
-    refused = [username for username in usernames if username not in succeeded and username not in errors]
-    if refused:
-        problems.append(f"Grouper didn't add {', '.join(refused)} to group {group!r}")
+    if not_found:
+        problems.append(f"Grouper can't find {', '.join(not_found)}, so didn't add them to group {group!r}")
     return problems
 
 
