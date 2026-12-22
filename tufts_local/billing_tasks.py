@@ -58,7 +58,7 @@ def send_reports():
     return results
 
 
-def refresh_ncq_eligibility():
+def refresh_ncq_eligibility():  # noqa: C901 - to split: loop over the two tiers
     ncq_logger = setup_custom_logger("ncq", "ncq.log")
     eligibility_data = get_ncq_eligibility()
     tier1_group_name = "faculty_pi_eligible_tier1"
