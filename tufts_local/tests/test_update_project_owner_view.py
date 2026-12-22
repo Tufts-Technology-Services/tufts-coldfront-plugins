@@ -136,6 +136,23 @@ class TestUpdateProjectOwnerViewSubmit:
         mock_messages.success.assert_called_once()
         mock_messages.warning.assert_called_once()
 
+    @pytest.mark.urls("tufts_local.urls")
+    @patch("tufts_local.views.update_project_owner_view.SF_OWNER_TAG_PERSIST", False)
+    @patch("tufts_local.views.update_project_owner_view.async_task")
+    @patch("tufts_local.views.update_project_owner_view.messages")
+    @patch("tufts_local.views.update_project_owner_view.update_project_owner")
+    def test_with_tags_off_the_owner_changes_and_nothing_is_queued(
+        self, mock_update, mock_messages, mock_async, rf, view
+    ):
+        mock_update.return_value = project_with_active_allocations(42, 7)
+
+        response = view(submit_owner_change(rf))
+
+        assert response.status_code == 302
+        mock_messages.success.assert_called_once()
+        mock_messages.warning.assert_not_called()
+        mock_async.assert_not_called()
+
     @patch("tufts_local.views.update_project_owner_view.async_task")
     @patch("tufts_local.views.update_project_owner_view.update_project_owner", side_effect=RuntimeError("db down"))
     def test_a_failed_owner_change_queues_no_tags(self, mock_update, mock_async, rf, view):

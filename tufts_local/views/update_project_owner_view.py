@@ -10,6 +10,7 @@ from django.urls import reverse_lazy
 from django.views.generic import FormView
 from django_q.tasks import async_task
 
+from tufts_local.constants import SF_OWNER_TAG_PERSIST
 from tufts_local.forms import UpdateProjectOwnerForm
 from tufts_local.tasks import set_sf_owner_tag, update_sf_approver_tags
 from tufts_local.utils import UserNotFoundError, update_project_owner
@@ -49,6 +50,9 @@ class UpdateProjectOwnerView(LoginRequiredMixin, UserPassesTestMixin, FormView):
         up the page nor make the owner change, which has already happened, look as if it failed. If even
         queueing fails (the broker is down, say), the change still stands, with a warning.
         """
+        if not SF_OWNER_TAG_PERSIST:
+            logger.info(f"Not updating project {project.id}'s Starfish tags: SF_OWNER_TAG_PERSIST is off.")
+            return
         try:
             for allocation in project.allocation_set.filter(status__name="Active"):
                 # built per call: async_task pops task_name out of the dict it's given
