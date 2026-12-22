@@ -145,9 +145,9 @@ def ad():
 
 class FakeGrouperClient:
     """Grouper's groups as a dict of name -> list of usernames; records every call. Adding a username in
-    refused fails for that user; adding while unreachable is set raises it. A request that adds a username
-    in unknown, a subject Grouper can't find, adds the others and then fails as a whole, as the real
-    Grouper does: with HTTP 500."""
+    unknown, whom Grouper can't find, lists them in not_found; adding while unreachable is set raises it. A
+    request that adds a username in refused adds the others and then fails as a whole, as the real client does
+    when Grouper fails someone for any other reason: with an HTTPError, which is an OSError."""
 
     def __init__(self):
         self.groups = {}
@@ -162,20 +162,17 @@ class FakeGrouperClient:
 
     def get_group_members(self, group_name):
         self.calls.append(("get_group_members", group_name))
-        return {f"id-{u}": u for u in self.groups.get(group_name, [])}
+        return list(self.groups.get(group_name, []))
 
     def add_members_to_group(self, group_name, member_usernames):
         self.calls.append(("add_members_to_group", group_name, sorted(member_usernames)))
         if self.unreachable:
             raise self.unreachable
-        outcomes = {}
-        for username in member_usernames:
-            outcomes[username] = username not in self.refused and username not in self.unknown
-            if outcomes[username] and username not in self.groups[group_name]:
-                self.groups[group_name].append(username)
-        if self.unknown & set(member_usernames):
+        in_group = [u for u in member_usernames if u not in self.refused | self.unknown]
+        self.groups[group_name] += [u for u in in_group if u not in self.groups[group_name]]
+        if self.refused & set(member_usernames):
             raise OSError("500 Server Error")
-        return outcomes
+        return {"in_group": in_group, "not_found": [u for u in member_usernames if u in self.unknown]}
 
     def additions(self):
         return [call[1:] for call in self.calls if call[0] == "add_members_to_group"]
@@ -386,8 +383,25 @@ def run_legacy_import_expecting_failure(path, *args):
     return out.getvalue() + err.getvalue()
 
 
-def test_a_request_failing_on_a_subject_grouper_cant_find_is_retried_one_user_at_a_time(tmp_path, ready, grouper):
+def test_someone_grouper_cant_find_is_reported_without_asking_again(tmp_path, ready, grouper):
     grouper.unknown = {"aryan06"}
+    output = run_legacy_import_expecting_failure(write_rows(tmp_path, tzipori_row(ready)))
+    [failure] = [line for line in output.splitlines() if "changed in ColdFront, but" in line]
+    assert "Grouper can't find aryan06" in failure and "kmurph22" not in failure
+    assert grouper.additions() == [("tziporilab", ["aryan06", "kmurph22"])]
+    assert sorted(grouper.groups["tziporilab"]) == ["kmurph22", "stzipo01"]
+
+
+def test_a_rerun_retries_only_whom_grouper_couldnt_find(tmp_path, ready, grouper):
+    grouper.unknown = {"aryan06"}
+    path = write_rows(tmp_path, tzipori_row(ready))
+    run_legacy_import_expecting_failure(path)
+    run_legacy_import_expecting_failure(path)
+    assert grouper.additions()[-1] == ("tziporilab", ["aryan06"])
+
+
+def test_a_request_that_fails_is_retried_one_user_at_a_time(tmp_path, ready, grouper):
+    grouper.refused = {"aryan06"}
     run_legacy_import_expecting_failure(write_rows(tmp_path, tzipori_row(ready)))
     assert grouper.additions() == [
         ("tziporilab", ["aryan06", "kmurph22"]),
@@ -397,7 +411,7 @@ def test_a_request_failing_on_a_subject_grouper_cant_find_is_retried_one_user_at
 
 
 def test_only_the_users_grouper_wont_take_one_at_a_time_are_reported(tmp_path, ready, grouper):
-    grouper.unknown = {"aryan06"}
+    grouper.refused = {"aryan06"}
     output = run_legacy_import_expecting_failure(write_rows(tmp_path, tzipori_row(ready)))
     [failure] = [line for line in output.splitlines() if "changed in ColdFront, but" in line]
     assert "aryan06" in failure and "kmurph22" not in failure
@@ -405,7 +419,7 @@ def test_only_the_users_grouper_wont_take_one_at_a_time_are_reported(tmp_path, r
 
 
 def test_a_rerun_after_a_one_at_a_time_retry_retries_only_whom_grouper_refused(tmp_path, ready, grouper):
-    grouper.unknown = {"aryan06"}
+    grouper.refused = {"aryan06"}
     path = write_rows(tmp_path, tzipori_row(ready))
     run_legacy_import_expecting_failure(path)
     run_legacy_import_expecting_failure(path)
@@ -413,7 +427,7 @@ def test_a_rerun_after_a_one_at_a_time_retry_retries_only_whom_grouper_refused(t
 
 
 def test_a_single_user_request_that_fails_isnt_sent_again(tmp_path, ready, grouper):
-    grouper.unknown = {"aryan06"}
+    grouper.refused = {"aryan06"}
     grouper.groups["tziporilab"].append("kmurph22")
     run_legacy_import_expecting_failure(write_rows(tmp_path, tzipori_row(ready)))
     assert grouper.additions() == [("tziporilab", ["aryan06"])]
